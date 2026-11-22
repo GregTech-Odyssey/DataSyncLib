@@ -1004,14 +1004,14 @@ FieldDefinitionStorage.registerAnnotation(DirtyTracked.<span class="kw">class</s
     <thead><tr><th>Method</th><th>Auto Behavior</th></tr></thead>
     <tbody>
         <tr><td><code>getUpdateTag()</code></td><td>Overrides vanilla to include <code>@SyncToClient</code> fields under <code>"field_sync"</code>. New players receive current state on chunk load</td></tr>
-        <tr><td><code>saveAdditional(tag)</code></td><td>Writes <code>VERSION</code> and <code>"field_save"</code> — serialized <code>@SaveToDisk</code> fields</td></tr>
+        <tr><td><code>saveAdditional(tag)</code></td><td>Writes <code>dataVersion()</code> and <code>"field_save"</code> — serialized <code>@SaveToDisk</code> fields</td></tr>
         <tr><td><code>load(tag)</code></td><td>Prefers <code>"field_sync"</code> (chunk sync), falls back to <code>"field_save"</code> (disk restore). Sync-first ensures fresh state for new players</td></tr>
         <tr><td><code>saveToItem(tag, clone)</code></td><td>Writes the <code>@SaveToItem</code> fields into the item root tag (<code>fields</code> + version); called by <code>FieldDataHolderBlock</code> for drops and creative pick-block</td></tr>
         <tr><td><code>loadFromItem(tag)</code></td><td>Reads the <code>@SaveToItem</code> fields back from the item root tag; called by <code>FieldDataHolderBlock#setPlacedBy</code> on placement</td></tr>
     </tbody>
 </table>
 
-<p>Manual steps: ① Call sync methods in tick, ② Call <code>setChanged()</code> after field changes, ③ Increment <code>VERSION</code> when changing field layout</p>
+<p>Manual steps: ① Call sync methods in tick, ② Call <code>setChanged()</code> after field changes, ③ Increment <code>dataVersion()</code> when changing field layout</p>
 
 <!-- ===== USAGE ===== -->
 <h2 id="usage-blockentity">BlockEntity Usage (Recommended)</h2>

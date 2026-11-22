@@ -69,6 +69,40 @@ public interface DiskByteBufCodecs extends ByteBufCodecExtends {
     }
 
     /**
+     * A stream codec whose <strong>read</strong> switches on the version its buffer carries: a
+     * {@link VersionedFriendlyByteBuf} with a version below {@code version} is read by
+     * {@code previous}, one at or above it by {@code current}. Writing is always {@code current}.
+     *
+     * <p>The version arrives on the buffer itself — {@link FileUtil#readVersioned} takes the VarInt
+     * off the head of the file and hands this codec a {@code VersionedFriendlyByteBuf} — so the codec
+     * reads it directly instead of being told. This half is for files: there is no buffer without a
+     * version to answer for, which is why the decoder casts rather than checks.</p>
+     *
+     * @param version  the first version {@code current} reads
+     * @param current  the codec of the current shape
+     * @param previous the codec of the shape before it
+     */
+    static <T> StreamCodec<FriendlyByteBuf, T> versioned(int version,
+                                                         StreamCodec<? super FriendlyByteBuf, T> current,
+                                                         StreamCodec<? super FriendlyByteBuf, T> previous) {
+        return new StreamCodec<>() {
+
+            @Override
+            public void encode(FriendlyByteBuf buf, T value) {
+                current.encode(buf, value);
+            }
+
+            @Override
+            public T decode(FriendlyByteBuf buf) {
+                var versioned = (VersionedFriendlyByteBuf) buf;
+                @SuppressWarnings("unchecked")
+                var codec = (StreamCodec<FriendlyByteBuf, T>) (versioned.version() < version ? previous : current);
+                return codec.decode(buf);
+            }
+        };
+    }
+
+    /**
      * An {@link Item} by its key, where {@link ByteBufCodecExtends#of(Registry)} over the item registry
      * would use its id.
      */

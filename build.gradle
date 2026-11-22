@@ -171,6 +171,16 @@ test {
     useJUnitPlatform()
 }
 
+// The disk-save benchmark: how long one block entity save takes (writeToValue + toBytes), for the
+// save path the profile showed. Development-only, like the test package it lives in; run it with
+// `gradlew benchmark` and see FieldSaveBenchmark for what the numbers mean.
+tasks.register('benchmark', JavaExec) {
+    group = 'verification'
+    description = 'Measures the block-entity save path (FieldSaveBenchmark)'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.gto.datasynclib.test.FieldSaveBenchmark'
+}
+
 // This block of code expands all declared replace properties in the specified resource targets.
 // A missing property will result in an error. Properties are expanded using ${} Groovy notation.
 // When "copyIdeResources" is enabled, this will also run before the game launches in IDE environments.

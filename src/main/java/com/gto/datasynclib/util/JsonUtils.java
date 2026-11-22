@@ -2,6 +2,9 @@ package com.gto.datasynclib.util;
 
 import com.google.common.util.concurrent.AtomicDouble;
 import com.google.gson.*;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.JsonOps;
 import com.gto.datasynclib.datastream.codec.CustomTypes;
 import com.gto.datasynclib.datastream.codec.JavaValueOps;
 import io.netty.buffer.ByteBuf;
@@ -83,9 +86,29 @@ public class JsonUtils {
     private final int EXACT_DIGITS = 15;
 
     /**
-     * Any {@link JsonElement}: the kind byte and then its payload, so the reader knows what follows.
+     * The tag form of a JSON payload: the element itself, on {@link JsonOps}. A JSON document writes it
+     * as is, and another tag family converts it — the same bridge the NBT payloads use.
      */
-    public final CustomTypes.Type<JsonElement> JSON_TYPE = CustomTypes.Type.<JsonElement>builder(3)
+    public final Codec<JsonElement> JSON_CODEC = CustomTypes.tagCodec(JsonOps.INSTANCE);
+
+    private final Codec<JsonObject> JSON_OBJECT_CODEC = JSON_CODEC.flatXmap(
+            element -> element instanceof JsonObject object ? DataResult.success(object)
+                    : DataResult.error(() -> "Not a JSON object: " + element),
+            DataResult::success);
+
+    private final Codec<JsonArray> JSON_ARRAY_CODEC = JSON_CODEC.flatXmap(
+            element -> element instanceof JsonArray array ? DataResult.success(array)
+                    : DataResult.error(() -> "Not a JSON array: " + element),
+            DataResult::success);
+
+    /**
+     * Any {@link JsonElement}: the kind byte and then its payload, so the reader knows what follows.
+     *
+     * <p>Tag mode: the payload is the element itself (a JSON document writes it as is), and the
+     * kind-byte form is the byte form it has always had, kept explicitly so a stored file keeps
+     * reading.</p>
+     */
+    public final CustomTypes.Type<JsonElement> JSON_TYPE = CustomTypes.Type.<JsonElement>tag(3, JSON_CODEC)
             .write(JsonUtils::write)
             .read(JsonUtils::read)
             .build();
@@ -93,7 +116,7 @@ public class JsonUtils {
     /**
      * A {@link JsonObject} without the kind byte — one byte less when the type is known.
      */
-    public final CustomTypes.Type<JsonObject> JSON_OBJECT_TYPE = CustomTypes.Type.<JsonObject>builder(4)
+    public final CustomTypes.Type<JsonObject> JSON_OBJECT_TYPE = CustomTypes.Type.<JsonObject>tag(4, JSON_OBJECT_CODEC)
             .write(JsonUtils::writeObject)
             .read(JsonUtils::readObject)
             .build();
@@ -101,7 +124,7 @@ public class JsonUtils {
     /**
      * A {@link JsonArray} without the kind byte.
      */
-    public final CustomTypes.Type<JsonArray> JSON_ARRAY_TYPE = CustomTypes.Type.<JsonArray>builder(5)
+    public final CustomTypes.Type<JsonArray> JSON_ARRAY_TYPE = CustomTypes.Type.<JsonArray>tag(5, JSON_ARRAY_CODEC)
             .write(JsonUtils::writeArray)
             .read(JsonUtils::readArray)
             .build();

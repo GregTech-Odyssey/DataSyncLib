@@ -625,7 +625,7 @@ public class FieldDataManager {
      */
     @NotNull
     public Object writeFieldsToValue(@NotNull ValueOps ops, DataFieldDefinition<?>... fields) {
-        Map<String, Object> data = new HashMap<>();
+        Map<String, Object> data = new HashMap<>(fields.length + 4);
         for (var field : fields) {
             var f = allFieldMap.get(field);
             if (f == null) throw ReflectUtil.createFieldNotFoundException(field.key);
@@ -703,7 +703,7 @@ public class FieldDataManager {
      */
     @NotNull
     public Object writeFieldsToValue(@NotNull ValueOps ops, String... fields) {
-        Map<String, Object> data = new HashMap<>();
+        Map<String, Object> data = new HashMap<>(fields.length + 4);
         for (var field : fields) {
             var d = storage.definitionMap.get(field);
             if (d == null) throw ReflectUtil.createFieldNotFoundException(field);
@@ -765,10 +765,15 @@ public class FieldDataManager {
     }
 
     private Object writeToValue(ValueOps ops, DataField<?>[] fields) {
-        Map<String, Object> data = new HashMap<>(fields.length);
+        // one table that fits the fields plus a few custom entries without resizing. The map is only a
+        // carrier for the writer: it is handed back as is.
+        Map<String, Object> data = new HashMap<>(fields.length + 4);
         holder.writeCustomSaveData(data, ops);
         for (var field : fields) {
             var d = field.getDefinition();
+            // always through the holder: a ChildFieldDataHolder overrides getSource to hand back the
+            // sub-object it wraps, so "the definition has no source chain" does not mean the holder
+            // itself owns the field
             var result = field.writeToValue(holder.getSource(d), ops);
             if (result == DataField.NOT_PERSISTED) continue;
             if (!ops.isNull(result) || d.saveEmpty) data.put(d.key, result);

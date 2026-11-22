@@ -337,6 +337,38 @@ public final class DataSyncCodec<T> implements CombinedCodec<T> {
     }
 
     /**
+     * A combined codec whose <strong>disk half</strong> is
+     * {@link ValueCodec#versioned(int, ValueCodec, ValueCodec)} and whose <strong>network half</strong>
+     * is {@code current}'s.
+     *
+     * <p>A wire value carries no version of its own: the network is the same build on both ends, so it
+     * always speaks the current shape. Only a stored value branches, on the version the holder stamped
+     * alongside it. This is the one constant a versioned field needs:</p>
+     * <pre>{@code
+     * @Codec(saveCodec = "CODEC", syncCodec = "CODEC")
+     * private Machine machine;
+     * }</pre>
+     *
+     * <p>Use {@link #of(int, ValueCodec)} instead when only the disk half exists and the wire form is
+     * the same value codec — there the version argument is the one the derived stream codec hands the
+     * disk codec, so it has to be the current version, not the carrier default.</p>
+     *
+     * @param version  the first data version {@code current} reads
+     * @param current  the codec of the current shape, both halves
+     * @param previous the previous shape's codec — only its disk half is used
+     */
+    public static <T> DataSyncCodec<T> versioned(int version, DataSyncCodec<T> current, DataSyncCodec<T> previous) {
+        return of(current.toStreamCodec(),
+                ValueCodec.versioned(version, current.toValueCodec(), previous.toValueCodec()));
+    }
+    /**
+     * {@link #versioned(int, DataSyncCodec, DataSyncCodec)} with this codec as the current one:
+     * {@code CURRENT.versioned(2, OLD)}.
+     */
+    public DataSyncCodec<T> versioned(int version, DataSyncCodec<T> previous) {
+        return versioned(version, this, previous);
+    }
+    /**
      * Creates a codec from a network stream codec, <strong>automatically deriving</strong> the disk
      * codec by storing the stream bytes as a byte-array value.
      *

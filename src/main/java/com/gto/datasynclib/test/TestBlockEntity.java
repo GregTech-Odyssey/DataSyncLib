@@ -56,7 +56,18 @@ import java.util.function.Function;
  */
 class TestBlockEntity extends FieldDataHolderBlockEntity {
 
+    /**
+     * The data version the test holder writes — deliberately not {@code 0}, so the save/load path
+     * carries a real version through the tag and the codecs, instead of exercising only the default.
+     */
+    static final int DATA_VERSION = 7;
+
     static final FieldDataCodec<A> A_CODEC = FieldDataManager.createCodec(A.class, A::new);
+
+    @Override
+    protected int dataVersion() {
+        return DATA_VERSION;
+    }
 
     /**
      * Not annotated: must never show up in the managed definitions.
@@ -471,6 +482,8 @@ class TestBlockEntity extends FieldDataHolderBlockEntity {
             selfTestsRun = true;
             DataSyncSelfTests.runAll();
             TestBlockEntityTests.runAll();
+            JsonValueOpsTests.runAll();
+            NbtValueOpsTests.runAll();
         }
         if (level.getGameTime() % 20 == 0) {
             isDirty = true;

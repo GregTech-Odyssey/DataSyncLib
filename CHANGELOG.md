@@ -1,6 +1,95 @@
 # Changelog
 
 ## Unreleased
+
+- **Save-path throughput**: `ValueOps.toBytes` writes through a fresh unpooled **heap** buffer, sized
+  by the new `ValueOps.initialCapacity(Object)` — the carrier's own estimate, `256` in the interface
+  and `JavaValueOps`'s per-entry figures for the shapes it knows (24 bytes a string-map entry, 16/20
+  for the primitive-keyed maps, 4/8 for the fastutil primitive lists, 12 for a list element) — instead
+  of the pooled *direct* default buffer, whose bytes have to be copied out of off-heap memory anyway,
+  and a container payload no longer grows mid-write. `JavaValueOps.writeString` encodes a string
+  straight into the buffer (`ByteBufUtil.utf8Bytes` for the length prefix, then `writeCharSequence`)
+  instead of `String.getBytes(UTF_8)`-ing a `byte[]` per string to copy it in, and `readString`
+  decodes right out of the buffer (`readCharSequence(...).toString()`), one allocation instead of the
+  `byte[]` plus the String; a truncated frame still fails instead of silently decoding the buffer's
+  spare capacity. The wire bytes are unchanged (checked for ASCII, non-ASCII and unpaired surrogates).
+  `FieldDataManager` sizes its carrier map for the fields plus the entries custom save data usually
+  adds, so a save does not resize it. The new `FieldSaveBenchmark` (development `test` package, run
+  with `gradlew benchmark`) measures ns per save for `writeToValue`, `toBytes` and the pair, and keeps
+  the previous pooled-buffer form as its reference.
+- **A JSON carrier**: `JsonValueOps` is a second `ValueOps`, over Gson's `JsonElement`, so every
+  `ValueCodec` and `DataSyncCodec` runs unchanged against a JSON tree. `toJson`/`fromJson` are the
+  text pair, for people and other programs; `toBytes`/`fromBytes` are the compact binary form
+  `JsonUtils` already defines (a kind byte, then the body), so a byte boundary costs no serialization
+  to a `String`, no UTF-8 conversion and no parsing — and `writeValue`/`readValue` write that same
+  self-delimiting payload straight into a byte stream for `ByteBufCodecs`/`FileUtil`, with no length
+  frame around it. JSON is
+  weakly typed and the carrier is explicit about it: a number's `getTypeId` is exact only for a value
+  the carrier built (one parsed back is narrowed to INT/LONG/DOUBLE by its text, and readers coerce),
+  a `char` travels as a one-character string, a primitive array reports `LIST`, and the `isXxx`
+  predicates overlap where JSON cannot distinguish. A `CustomTypes` payload travels as the reserved
+  three-element array `["$custom", <id>, <payload>]`, the payload being the tag value its DFU codec
+  writes (an NBT compound appears as a JSON object; a binary-mode payload is refused instead, because
+  its bytes are the disk format and an opaque base64 blob is not what the JSON side is for). An array
+  rather than an object, because the
+  wrapper is written for every payload a value carries and a two-key object costs a hash map and its
+  nodes — and there is no `SELF`: an unregistered class is refused with a message naming
+  `ValueConverters`. A value the Java carrier built (including its `Custom` records) is understood
+  too, so a native save can be dumped as JSON without re-encoding it. A Java `Map` field keeps the
+  codec's list-of-pairs shape, so it is a JSON array, not an object.
+  `JsonValueOpsTests` in the development `test` package covers every value shape, both payload kinds,
+  the converter path and a full holder save-read round trip.
+- **An NBT carrier**: `NbtValueOps` is a third `ValueOps`, over `Tag`, so a codec runs unchanged
+  against NBT. Scalars are their tags, a map is a `CompoundTag`, a primitive array its array tag — and
+  a list is a `CompoundTag` keyed by index (`{"0": 1, "1": "two"}`), because a `ListTag` holds one
+  element type only and a mixed list has no `ListTag` form; a `ListTag` is still read, and the empty
+  container is the empty compound either way. Absence is the reserved `{"$null": 1b}`, a custom payload
+  `{"$custom": <id>, "$payload": <tag>}` (a tag payload inline — an NBT compound stays a compound, a
+  JSON value converts; a binary payload as its `ByteArrayTag`), and a value the Java carrier built is
+  understood too. `toBytes`/`fromBytes` are an ordinary NBT tag stream (the tag's own type byte first),
+  so a byte boundary keeps the payload readable by any NBT reader. `NbtValueOpsTests` covers the list
+  shape, the payload kinds, the converter path and the same holder save-read round trip the JSON
+  suite runs.- **`CustomTypes` has two payload modes**: a type is either **binary** — the `write`/`read` byte pair
+  it always was, built with `Type.binary(...)` (`Type.builder(...)` is the same thing) — or a **tag**,
+  defined by a DFU `Codec` and built with `Type.tag(id, codec)`. A tag type's codec is the payload's
+  authority: a tag carrier encodes it with its own ops, which is how `JsonValueOps` writes an NBT
+  compound or a mod's record codec straight into the document. The binary carrier still stores every
+  type, so a tag type also has a byte form: the codec encoded through `JavaOps` — the bridge
+  `ByteBufCodecs` already uses — unless the type overrides `write`/`read` to keep a format it shipped
+  with. The library's own NBT and JSON payloads are tag types carrying their existing byte forms
+  (`NbtUtil.TAG_CODEC`, `JsonUtils.JSON_CODEC`), so their stored bytes are unchanged; `tagCodec(ops)`
+  builds the codec a tag family uses, converting through `DynamicOps.convertTo` when a payload crosses
+  families. The two modes replace the old `Type` record: a direct `new Type<>(id, write, read)` no
+  longer compiles, and `Type.binary(...)` / `Type.builder(...)` is its builder.
+- **Versioned codecs**: `ValueCodec.versioned(version, current, previous)` reads a value written before
+  `version` with `previous` and every other value with `current`, while always writing `current` — the
+  version is the one the holder stamped and hands back through `ValueOps.dataVersion()`, so no byte is
+  added to the payload. Chained calls cover several generations
+  (`versioned(3, v3, versioned(2, v2, v1))`), and the instance form reads `CURRENT.versioned(3, OLD)`.
+  `DiskByteBufCodecs.versioned(...)` branches the same way on the version a `VersionedFriendlyByteBuf`
+  carries — which is what `FileUtil.readVersioned` hands a codec — and casts rather than checks,
+  because that half only ever sees a versioned buffer. `DataSyncCodec.versioned(...)` pairs both
+  halves: disk branches, wire stays current. `DataSyncSelfTests` walks a four-generation chain and
+  both halves.
+- **`dataVersion()` replaces the static `VERSION`**: `FieldDataHolderBlockEntity` and
+  `FieldDataHolderEntity` now expose `protected int dataVersion()` (default `0`) instead of a single
+  `public static int VERSION` shared by every holder. A holder type overrides it and the version is
+  written, stamped on the `@SaveToItem` payload and handed back on load per type, which is what the
+  versioned codecs above read. A direct `FieldDataHolderBlockEntity.VERSION` no longer compiles.
+- **Codec checks and fallbacks**: `ValueCodec.validate(predicate, message)` (`StreamCodec` has the same)
+  rejects a value that breaks an invariant on both encode and decode, and `CombinedCodec` validates
+  both halves at once; `ValueCodec.either(primary, fallback)` reads data whose shape is not stamped
+  with a version by trying the primary and falling back once, keeping the primary's failure as
+  suppressed when both fail; `StreamCodec.either(primary, fallback)` is the wire form and rewinds the
+  buffer before the fallback, so a primary that read a few bytes first does not leave the fallback
+  half-way through the payload (a failed attempt is still consumed on success only);
+  `ValueCodec.list(maxSize)` caps the element count on both sides. Stream `list`/`optional` remain in
+  `ByteBufCodecs`, where they have a buffer to frame with; its `either` is the different,
+  discriminator-based union, not this fallback.
+- **`DataSyncLib.init()`**: the built-in type registrations — field and access factories, hash
+  strategies, fixed enums and value converters — are now a public static method the mod constructor
+  calls, so a development harness (the benchmark above, a plain test) can bring the same tables up
+  outside a Forge launch instead of duplicating them.
 - **Component wire codec**: `ComponentStreamCodecs` writes a `Component` as a binary tree on the wire
   (`ByteBufCodecExtends.COMPONENT_CODEC`), while `DiskByteBufCodecs.COMPONENT_CODEC` keeps the JSON string.
 - **Registered component contents**: `ComponentStreamCodecs.register(class, codec)` gives a mod's own

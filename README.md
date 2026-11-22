@@ -264,6 +264,10 @@ var value = FileUtil.readVersioned(path, codec);             // the version come
 * The writer takes an explicit `int` version; the reader does not, because it reads the version off the
   head of the file.
 * A stream codec sees a `VersionedFriendlyByteBuf` (a `FriendlyByteBuf` that also carries the version) and
+* `ValueCodec.versioned(version, current, previous)` and `DiskByteBufCodecs.versioned(...)` do that branching
+  for you: a payload older than `version` reads with `previous`, everything else with `current`, and
+  writing is always `current`. `DataSyncCodec.versioned(...)` pairs both halves, and the instance forms
+  read `CURRENT.versioned(version, OLD)`.
   asks `buf.version()`; a carrier codec gets it in its `ValueOps`, from `ops.dataVersion()`.
 * The version is written as a VarInt and must be in `1 .. FileUtil.MAX_VERSION`. Version `0` is not a
   version this library writes, so a file that predates versioning — whose payload begins where the version
@@ -487,7 +491,7 @@ BlockEntity.saveAdditional(tag)
 BlockEntity.load(tag)
   ├── Prefer "field_sync" (chunk-load sync data)
   └── Fallback "field_save" (disk persistence data)
-        └── FieldDataManager.readFromValue(data, JavaValueOps.create(VERSION))
+        └── FieldDataManager.readFromValue(data, JavaValueOps.create(dataVersion()))
               ├── readCustomSaveData()
               └── Iterate saveFields → field.readFromValue()
 ```

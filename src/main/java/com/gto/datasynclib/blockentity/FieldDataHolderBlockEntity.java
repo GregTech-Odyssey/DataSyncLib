@@ -58,19 +58,20 @@ import java.util.ArrayList;
  *       setChanged()} to mark the chunk for saving when fields change</li>
  * </ul>
  *
- * <h3>Data version ({@link #VERSION}):</h3>
- * <p>Whatever {@link #VERSION} holds when the chunk is saved is written to the NBT key
+ * <h3>Data version ({@link #dataVersion()}):</h3>
+ * <p>The version {@link #dataVersion()} returns when the chunk is saved is written to the NBT key
  * {@code "field_data_dataVersion"} and handed back to
  * {@link FieldDataManager#readFromValue(Object, ValueOps)} on
  * load, where it can drive migration. Raise it when the meaning or layout of persisted
  * fields changes.</p>
  *
- * <p><strong>Note:</strong> it is a single {@code static} on this base class — shared by
- * every holder and {@code 0} by default. Declaring another {@code VERSION} field in a
- * subclass does <em>not</em> affect what is written, because {@link #saveAdditional} binds
- * the reference at compile time to this class's field. Assign
- * {@code FieldDataHolderBlockEntity.VERSION = N} once during mod init, or override
- * {@link #saveAdditional} / {@link #load} to version per holder type.</p>
+ * <p><strong>Override it per holder type.</strong> {@link #dataVersion()} is an instance method that
+ * returns {@code 0} here, so a subclass with its own layout returns its own number instead of every
+ * holder sharing one global value. Pair the bump with a
+ * {@link com.gto.datasynclib.datastream.codec.ValueCodec#versioned(int,
+ * com.gto.datasynclib.datastream.codec.ValueCodec,
+ * com.gto.datasynclib.datastream.codec.ValueCodec) versioned codec}, which reads the old shape when the
+ * stored version is below the one it was given.</p>
  *
  * @see com.gto.datasynclib.IFieldDataHolder
  * @see com.gto.datasynclib.FieldDataManager
@@ -79,10 +80,17 @@ import java.util.ArrayList;
 public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDataHolder, IDropSave {
 
     /**
-     * Data-format version written to {@code "field_data_dataVersion"}. Shared by all holders
-     * and {@code 0} by default — see the class documentation before bumping it.
+     * The data-format version this holder writes to {@code "field_data_dataVersion"} — the version a
+     * codec branches on when it reads the save back ({@code ValueOps#dataVersion()}).
+     *
+     * <p>{@code 0} by default. Override it on the holder type whose persisted layout changes, so
+     * versioning is per holder type rather than global; raise it together with the
+     * {@code ValueCodec.versioned(...)} call that reads the old
+     * shape.</p>
      */
-    public static int VERSION;
+    protected int dataVersion() {
+        return 0;
+    }
 
     public volatile boolean remove = false;
 
@@ -233,7 +241,7 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
     /**
      * Saves BlockEntity data to NBT for disk persistence.
      *
-     * <p>Writes the current {@link #VERSION} under {@code "field_data_dataVersion"}
+     * <p>Writes the current {@link #dataVersion()} under {@code "field_data_dataVersion"}
      * and all {@code @SaveToDisk} fields as a byte array under {@code "field_save"}
      * (via {@link FieldDataManager#writeToValue(ValueOps)}).</p>
      *
@@ -245,10 +253,11 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
     @Override
     protected void saveAdditional(@NotNull CompoundTag tag) {
         super.saveAdditional(tag);
-        tag.putInt("field_data_dataVersion", VERSION);
+        var version = dataVersion();
+        tag.putInt("field_data_dataVersion", version);
         // the writer carries the version it is writing, the same one the tag records and the reader hands
         // back, so a codec that shapes its output by version writes what it stamps
-        var ops = JavaValueOps.create(VERSION);
+        var ops = JavaValueOps.create(version);
         tag.putByteArray("field_save", ops.toBytes(getFieldDataManager().writeToValue(ops)));
     }
 
@@ -265,7 +274,7 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
      *
      * <p>The payload is what {@link FieldDataManager#writeFieldsToValue} produces for the marked
      * fields — the same carrier format a save file holds — stored under {@link #ITEM_DATA_KEY}
-     * with the {@link #VERSION} it was written with under {@link #ITEM_DATA_VERSION_KEY}.</p>
+     * with the {@link #dataVersion()} it was written with under {@link #ITEM_DATA_VERSION_KEY}.</p>
      *
      * <p>{@code @SaveToItem(saveOnClone = false)} leaves a field out when {@code clone} is
      * {@code true} (creative pick-block); breaking the block still carries the field. It is read
@@ -286,7 +295,7 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
      */
     @Override
     public void saveToItem(CompoundTag tag, boolean clone) {
-        IDropSave.saveToItem(this,tag,clone,VERSION);
+        IDropSave.saveToItem(this, tag, clone, dataVersion());
     }
 
     /**

@@ -423,7 +423,7 @@ BlockEntity.saveAdditional(tag)
 BlockEntity.load(tag)
   ├── 优先检查 "field_sync"（区块加载同步数据）
   └── 否则读取 "field_save"（磁盘持久化数据）
-        └── FieldDataManager.readFromValue(data, JavaValueOps.create(VERSION))
+        └── FieldDataManager.readFromValue(data, JavaValueOps.create(dataVersion()))
               ├── readCustomSaveData()
               └── 遍历 saveFields → field.readFromValue()
 ```

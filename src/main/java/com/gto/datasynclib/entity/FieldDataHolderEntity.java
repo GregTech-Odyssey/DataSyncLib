@@ -57,13 +57,13 @@ import org.jetbrains.annotations.NotNull;
  *       DataSyncNetwork.syncEntityToClient()} from your tick to push updates</li>
  * </ul>
  *
- * <h3>Data version ({@link #VERSION}):</h3>
- * <p>Whatever {@link #VERSION} holds when the entity is saved is written to the NBT key
+ * <h3>Data version ({@link #dataVersion()}):</h3>
+ * <p>The version {@link #dataVersion()} returns when the entity is saved is written to the NBT key
  * {@code "field_data_dataVersion"} and handed back to
  * {@link FieldDataManager#readFromValue(Object, ValueOps)} on load, where
- * it can drive migration. Like the block entity base, it is a single {@code static} shared by every
- * holder — assign it once during mod init, or override {@link #addAdditionalSaveData} /
- * {@link #readAdditionalSaveData} to version per entity type.</p>
+ * it can drive migration. Override it on the entity type whose layout changes, the same way
+ * {@link com.gto.datasynclib.blockentity.FieldDataHolderBlockEntity#dataVersion()} is overridden for
+ * a block entity.</p>
  *
  * @see IFieldDataHolder
  * @see FieldDataManager
@@ -72,10 +72,14 @@ import org.jetbrains.annotations.NotNull;
 public class FieldDataHolderEntity extends Entity implements IFieldDataHolder {
 
     /**
-     * Data-format version written to {@code "field_data_dataVersion"}. Shared by all holders and
-     * {@code 0} by default — see the class documentation before bumping it.
+     * The data-format version this holder writes to {@code "field_data_dataVersion"} — the version a
+     * codec branches on when it reads the save back ({@code ValueOps#dataVersion()}).
+     *
+     * <p>{@code 0} by default; override it on the holder type whose persisted layout changes.</p>
      */
-    public static int VERSION;
+    protected int dataVersion() {
+        return 0;
+    }
 
     protected final LazyFieldDataManager fieldDataManager = new LazyFieldDataManager(this);
 
@@ -96,7 +100,7 @@ public class FieldDataHolderEntity extends Entity implements IFieldDataHolder {
     }
 
     /**
-     * Writes the current {@link #VERSION} and all {@code @SaveToDisk} fields, the same layout as
+     * Writes the current {@link #dataVersion()} and all {@code @SaveToDisk} fields, the same layout as
      * {@link com.gto.datasynclib.blockentity.FieldDataHolderBlockEntity#saveAdditional(CompoundTag)}
      * uses for block entities.
      *
@@ -104,10 +108,11 @@ public class FieldDataHolderEntity extends Entity implements IFieldDataHolder {
      */
     @Override
     public void addAdditionalSaveData(@NotNull CompoundTag tag) {
-        tag.putInt("field_data_dataVersion", VERSION);
+        var version = dataVersion();
+        tag.putInt("field_data_dataVersion", version);
         // the writer carries the version it is writing, the same one the tag records and the reader hands
         // back, so a codec that shapes its output by version writes what it stamps
-        var ops = JavaValueOps.create(VERSION);
+        var ops = JavaValueOps.create(version);
         tag.putByteArray("field_save", ops.toBytes(getFieldDataManager().writeToValue(ops)));
     }
 

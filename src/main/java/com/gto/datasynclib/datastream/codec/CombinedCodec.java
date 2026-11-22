@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -77,6 +78,14 @@ public interface CombinedCodec<T> extends StreamCodec<FriendlyByteBuf, T>, Value
      * or {@code this} if it directly implements the stream codec itself. Lets composite utilities
      * pass the concrete codec down and avoid extra bridging when building new combined codecs.
      */
+    /**
+     * Validates both halves at once — the disk side and the wire side — so one check covers both
+     * paths. See {@link ValueCodec#validate} and {@link StreamCodec#validate}.
+     */
+    @Override
+    default CombinedCodec<T> validate(Predicate<? super T> test, String message) {
+        return DataSyncCodec.of(StreamCodec.super.validate(test, message), ValueCodec.super.validate(test, message));
+    }
     default StreamCodec<? super FriendlyByteBuf, T> toStreamCodec() {
         return this;
     }

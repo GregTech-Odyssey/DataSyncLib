@@ -15,6 +15,7 @@ import java.util.*;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -438,6 +439,33 @@ public interface ValueCodec<T> extends ValueDecoder<T>, ValueEncoder<T> {
             }
         };
     }
+    /**
+     * This codec with an invariant on the value: encoding and decoding both reject a value that does
+     * not pass {@code test}, with {@code message} and the value in the exception. Use it for a rule
+     * the shape cannot express — a range, a length, a non-negative number — so a stored payload that
+     * breaks it is treated as corrupt rather than handed to the field.
+     *
+     * @param test    the predicate a value has to pass
+     * @param message what the value is expected to satisfy, for the exception
+     */
+    default ValueCodec<T> validate(Predicate<? super T> test, String message) {
+        var codec = this;
+        return new ValueCodec<>() {
+
+            @Override
+            public Object encode(ValueOps ops, T value) {
+                if (!test.test(value)) throw new IllegalArgumentException(message + " (got " + value + ")");
+                return codec.encode(ops, value);
+            }
+
+            @Override
+            public T decode(ValueOps ops, Object data) {
+                var value = codec.decode(ops, data);
+                if (!test.test(value)) throw new IllegalArgumentException(message + " (got " + value + ")");
+                return value;
+            }
+        };
+    }
 
     /**
      * This codec made nullable on the carrier side, the same way the rest of the library marks an
@@ -519,11 +547,28 @@ public interface ValueCodec<T> extends ValueDecoder<T>, ValueEncoder<T> {
      * shape to copy for a map once one is needed.
      */
     default ValueCodec<List<T>> list() {
+        return list(Integer.MAX_VALUE);
+    }
+
+    /**
+     * {@link #list()} with an upper bound on the element count: a payload that declares more than
+     * {@code maxSize} elements is refused instead of being read, and a value that large is refused on
+     * the way out too, so what this codec writes is what it can read. Use it where the count comes
+     * from a save file or another source you do not control.
+     *
+     * @param maxSize the largest number of elements a list may hold
+     */
+    default ValueCodec<List<T>> list(int maxSize) {
+        if (maxSize < 0) throw new IllegalArgumentException("A list's maximum size cannot be negative: " + maxSize);
         var codec = this;
         return new ValueCodec<>() {
 
             @Override
             public Object encode(ValueOps ops, List<T> value) {
+                if (value.size() > maxSize) {
+                    throw new IllegalArgumentException("A list of " + value.size()
+                            + " elements exceeds the maximum of " + maxSize);
+                }
                 if (value.isEmpty()) return ops.createNull();
                 var elements = new ArrayList<>(value.size());
                 for (var element : value) {
@@ -537,6 +582,10 @@ public interface ValueCodec<T> extends ValueDecoder<T>, ValueEncoder<T> {
                 // the absent marker an empty list is stored as, or anything that is not a list
                 if (ops.isNull(data)) return new ArrayList<>();
                 var elements = ops.getList(data);
+                if (elements.size() > maxSize) {
+                    throw new IllegalArgumentException("A stored list of " + elements.size()
+                            + " elements exceeds the maximum of " + maxSize);
+                }
                 var list = new ArrayList<T>(elements.size());
                 for (var element : elements) {
                     list.add(ops.isNull(element) ? null : codec.decode(ops, element));
@@ -1445,6 +1494,93 @@ public interface ValueCodec<T> extends ValueDecoder<T>, ValueEncoder<T> {
     }
 
 
+    /**
+     * A codec whose <strong>read</strong> switches on the carrier's data version: a value written at
+     * {@code version} or later decodes with {@code current}, an older one with {@code previous}.
+     *
+     * <p>The write half is always {@code current}. A save is written at the version its holder stamps
+     * (raise {@code VERSION} when the layout changes); that number comes back as
+     * {@link ValueOps#dataVersion()} on the way in, and it is the only thing this codec branches on —
+     * a value is never written in an old shape, and no version byte is added to the payload itself.</p>
+     *
+     * <p>Chain the calls for more than one older generation — the codec for the version below
+     * {@code current} is versioned again, so a value read at version 1 walks every step to the shape
+     * the current codec expects:</p>
+     * <pre>{@code
+     * static final ValueCodec<Machine> CODEC =
+     *         ValueCodec.versioned(3, V3, ValueCodec.versioned(2, V2, V1));
+     * }</pre>
+     *
+     * <p><strong>Network:</strong> a wire value carries no version of its own, so a versioned codec
+     * needs a sync codec that always speaks the current shape — {@link DataSyncCodec#versioned(int,
+     * DataSyncCodec, DataSyncCodec)} builds both halves. Used through {@code
+     * ByteBufCodecs.fromValueCodec(version, ...)}, the version passed there is the one every incoming
+     * wire value is read at; leaving it at the carrier default ({@code 0}) would send every value down
+     * the {@code previous} path.</p>
+     *
+     * @param version  the first data version {@code current} reads — the version a holder writes now
+     * @param current  the codec of the current shape
+     * @param previous the codec of the shape before it
+     */
+    static <T> ValueCodec<T> versioned(int version, ValueCodec<T> current, ValueCodec<T> previous) {
+        return new ValueCodec<>() {
+
+            @Override
+            public Object encode(ValueOps ops, T value) {
+                return current.encode(ops, value);
+            }
+
+            @Override
+            public T decode(ValueOps ops, Object data) {
+                // the carrier carries the version of the data being read; writes are always current
+                return (ops.dataVersion() < version ? previous : current).decode(ops, data);
+            }
+        };
+    }
+    /**
+     * {@link #versioned(int, ValueCodec, ValueCodec)} with this codec as the current one:
+     * {@code CURRENT.versioned(2, OLD)}. The fluent form exists because the common case is a field
+     * that keeps one current codec and gains another one per format change.
+     */
+    default ValueCodec<T> versioned(int version, ValueCodec<T> previous) {
+        return versioned(version, this, previous);
+    }
+
+    /**
+     * This codec, with a second one to fall back on when it cannot read a value: encoding always
+     * uses {@code primary}, and decoding hands the value to {@code fallback} only when
+     * {@code primary} throws.
+     *
+     * <p>Prefer {@link #versioned(int, ValueCodec, ValueCodec)} when the format is stamped with a
+     * version — a version says which codec reads a value. This is for data whose shape is not
+     * recorded and has to be recognised, so note what it hides: any failure of {@code primary},
+     * including one that is not a shape mismatch, ends up in the fallback. If both fail, the
+     * fallback's exception is thrown with the primary's attached as suppressed, so the original
+     * problem is not lost.</p>
+     */
+    static <T> ValueCodec<T> either(ValueCodec<T> primary, ValueCodec<T> fallback) {
+        return new ValueCodec<>() {
+
+            @Override
+            public Object encode(ValueOps ops, T value) {
+                return primary.encode(ops, value);
+            }
+
+            @Override
+            public T decode(ValueOps ops, Object data) {
+                try {
+                    return primary.decode(ops, data);
+                } catch (RuntimeException primaryFailure) {
+                    try {
+                        return fallback.decode(ops, data);
+                    } catch (RuntimeException fallbackFailure) {
+                        fallbackFailure.addSuppressed(primaryFailure);
+                        throw fallbackFailure;
+                    }
+                }
+            }
+        };
+    }
     /**
      * A {@link StreamCodec} seen as a value codec: the wire bytes are stored as one
      * {@code BYTE_ARRAY} value, which is what the retired {@code Data} bridge used to do. Use it

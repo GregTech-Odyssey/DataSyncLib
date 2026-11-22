@@ -12,7 +12,9 @@ import com.gto.datasynclib.remote.RemoteBlockEntityPacket;
 import com.gto.datasynclib.remote.RemoteEntityPacket;
 import com.gto.datasynclib.remote.RemoteInvoker;
 import com.gto.datasynclib.util.ByteBufUtil;
+import com.gto.datasynclib.util.DiskByteBufCodecs;
 import com.gto.datasynclib.util.ReflectUtil;
+import com.gto.datasynclib.util.VersionedFriendlyByteBuf;
 import com.gto.datasynclib.util.Registry;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -551,6 +553,7 @@ public final class DataSyncSelfTests {
         testGenericResolution();
         testRegistryGlobalCodec();
         testByteBufUtil();
+        testVersionedCodec();
         testDisabledAnnotations();
         // Last: it registers an annotation, which applies to classes scanned from here on.
         testExtensionAnnotations();
@@ -1104,6 +1107,169 @@ public final class DataSyncSelfTests {
         }
     }
 
+    /**
+     * Covers {@link ValueCodec#versioned(int, ValueCodec, ValueCodec)},
+     * {@link DataSyncCodec#versioned(int, DataSyncCodec, DataSyncCodec)} and
+     * {@link DiskByteBufCodecs#versioned(int, StreamCodec, StreamCodec)}: a value written before the
+     * version bump decodes through the old codec, a current (or newer) one through the current codec,
+     * encoding is always current, a chain walks more than one step, the combined codec's network half
+     * stays on the current shape, and the disk codec reads the version off its buffer. Also covers
+     * {@code validate}, {@code either} and {@code list(maxSize)}.
+     */
+    private void testVersionedCodec() {
+        // v0: a byte; v1: an int; v2: "n<int>"; v3: "v3:<int>" — four shapes to walk
+        ValueCodec<Integer> v0 = ValueCodec.of(
+                (ops, value) -> ops.createByte((byte) (int) value),
+                (ops, data) -> (int) ops.getByte(data));
+        ValueCodec<Integer> v1 = ValueCodec.of(
+                (ops, value) -> ops.createInt(value),
+                (ops, data) -> ops.getInt(data));
+        ValueCodec<Integer> v2 = ValueCodec.of(
+                (ops, value) -> ops.createString("n" + value),
+                (ops, data) -> Integer.parseInt(ops.getString(data).substring(1)));
+        ValueCodec<Integer> v3 = ValueCodec.of(
+                (ops, value) -> ops.createString("v3:" + value),
+                (ops, data) -> Integer.parseInt(ops.getString(data).substring(3)));
+
+        var codec = ValueCodec.versioned(3, v3, ValueCodec.versioned(2, v2, ValueCodec.versioned(1, v1, v0)));
+
+        expect("codec.version.v0", Objects.equals(11, codec.decode(JavaValueOps.INSTANCE,
+                v0.encode(JavaValueOps.INSTANCE, 11))));
+        expect("codec.version.v1", Objects.equals(12, codec.decode(JavaValueOps.create(1),
+                v1.encode(JavaValueOps.create(1), 12))));
+        expect("codec.version.v2", Objects.equals(13, codec.decode(JavaValueOps.create(2),
+                v2.encode(JavaValueOps.create(2), 13))));
+        expect("codec.version.v3", Objects.equals(14, codec.decode(JavaValueOps.create(3),
+                v3.encode(JavaValueOps.create(3), 14))));
+        // a version the codec has not seen reads as the current shape, not the previous one
+        expect("codec.version.newer", Objects.equals(15, codec.decode(JavaValueOps.create(4),
+                v3.encode(JavaValueOps.create(4), 15))));
+        // writing is always the current shape, at any carrier version
+        expect("codec.version.writesCurrent", Objects.equals("v3:16",
+                JavaValueOps.INSTANCE.getString(codec.encode(JavaValueOps.INSTANCE, 16))));
+
+        // the combined form: the disk half branches, the wire half stays current
+        StreamCodec<FriendlyByteBuf, Integer> wireNow = StreamCodec.of(
+                (buf, value) -> buf.writeUtf("n" + value),
+                buf -> Integer.parseInt(buf.readUtf().substring(1)));
+        StreamCodec<FriendlyByteBuf, Integer> wireBefore = StreamCodec.of(
+                (buf, value) -> buf.writeVarInt(value),
+                FriendlyByteBuf::readVarInt);
+        var combined = DataSyncCodec.versioned(2, DataSyncCodec.of(wireNow, v2),
+                DataSyncCodec.of(wireBefore, v1));
+
+        expect("codec.version.combined.oldDisk", Objects.equals(21, combined.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 21))));
+        expect("codec.version.combined.currentDisk", Objects.equals(22, combined.decode(JavaValueOps.create(2),
+                v2.encode(JavaValueOps.create(2), 22))));
+
+        var buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            combined.encode(buffer, 23);
+            expect("codec.version.combined.wireShape", Objects.equals("n23", buffer.readUtf()));
+            buffer.readerIndex(0);
+            expect("codec.version.combined.wireRead", Objects.equals(23, combined.decode(buffer)));
+        } finally {
+            buffer.release();
+        }
+        // the fluent form: this codec as the current one
+        var fluent = v2.versioned(2, v1);
+        expect("codec.version.fluent", Objects.equals(17, fluent.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 17))));
+
+        var combinedFluent = DataSyncCodec.of(wireNow, v2).versioned(2, DataSyncCodec.of(wireBefore, v1));
+        expect("codec.version.combined.fluent", Objects.equals(26, combinedFluent.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 26))));
+
+        // the stream form: a VersionedFriendlyByteBuf carries the version, a plain one is current
+        var streamVersioned = DiskByteBufCodecs.versioned(2, wireNow, wireBefore);
+        var oldVersion = new VersionedFriendlyByteBuf(Unpooled.buffer(), 1);
+        try {
+            wireBefore.encode(oldVersion, 18);
+            oldVersion.readerIndex(0);
+            expect("codec.version.streamOld", Objects.equals(18, streamVersioned.decode(oldVersion)));
+        } finally {
+            oldVersion.release();
+        }
+        var currentVersion = new VersionedFriendlyByteBuf(Unpooled.buffer(), 2);
+        try {
+            streamVersioned.encode(currentVersion, 19);
+            currentVersion.readerIndex(0);
+            expect("codec.version.streamCurrent", Objects.equals(19, streamVersioned.decode(currentVersion)));
+        } finally {
+            currentVersion.release();
+        }
+
+        // validate: both directions reject a value that breaks the invariant
+        var nonNegative = v1.validate(value -> value >= 0, "must be non-negative");
+        expect("codec.validate.ok", Objects.equals(3, nonNegative.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 3))));
+        expect("codec.validate.encodeRejects", true, throwsIt(() -> nonNegative.encode(JavaValueOps.INSTANCE, -1)));
+        expect("codec.validate.decodeRejects", true, throwsIt(() -> nonNegative.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, -1))));
+        expect("codec.validate.streamRejects", true, throwsIt(() -> {
+            var invalid = new FriendlyByteBuf(Unpooled.buffer());
+            try {
+                wireBefore.validate(value -> value >= 0, "must be non-negative").encode(invalid, -1);
+            } finally {
+                invalid.release();
+            }
+        }));
+
+        // either: the primary reads its own shape and falls back to the other one
+        var either = ValueCodec.<Integer>either(v2, v1);
+        expect("codec.either.primary", Objects.equals(24, either.decode(JavaValueOps.INSTANCE,
+                v2.encode(JavaValueOps.INSTANCE, 24))));
+        expect("codec.either.fallback", Objects.equals(25, either.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 25))));
+        // either on the wire: the primary reads its shape, and a failed attempt is rewound so the
+        // fallback starts where the primary did
+        var eitherStream = StreamCodec.<FriendlyByteBuf, Integer>either(wireNow, wireBefore);
+        var currentShape = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            wireNow.encode(currentShape, 27);
+            currentShape.readerIndex(0);
+            expect("codec.either.streamPrimary", Objects.equals(27, eitherStream.decode(currentShape)));
+        } finally {
+            currentShape.release();
+        }
+        var oldShape = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            wireBefore.encode(oldShape, 28);
+            oldShape.readerIndex(0);
+            // wireNow reads a UTF length from the VarInt payload and fails, so this only passes if
+            // the fallback is handed the buffer from the start again
+            expect("codec.either.streamFallback", Objects.equals(28, eitherStream.decode(oldShape)));
+        } finally {
+            oldShape.release();
+        }
+        var eitherOut = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            eitherStream.encode(eitherOut, 29);
+            expect("codec.either.streamWritesPrimary", Objects.equals("n29", eitherOut.readUtf()));
+        } finally {
+            eitherOut.release();
+        }
+
+        // list(maxSize): the cap holds on both sides
+        var capped = v1.list(2);
+        expect("codec.list.ok", Objects.equals(List.of(1, 2), capped.decode(JavaValueOps.INSTANCE,
+                capped.encode(JavaValueOps.INSTANCE, List.of(1, 2)))));
+        expect("codec.list.cap", true, throwsIt(() -> capped.decode(JavaValueOps.INSTANCE,
+                v1.list().encode(JavaValueOps.INSTANCE, List.of(1, 2, 3)))));
+    }
+
+    /**
+     * A {@link Runnable} that throws, as a one-line check — used by the version and validation cases.
+     */
+    private static boolean throwsIt(Runnable runnable) {
+        try {
+            runnable.run();
+            return false;
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
     /**
     /**
      * Covers {@link ByteBufUtil}: the {@code byte[]} boundaries and the framed payloads.

@@ -470,13 +470,13 @@ public final class TestBlockEntityTests {
         expect("disk.notEmpty", ops.isStringMap(saved), true);
 
         TestBlockEntity dst = newEntity();
-        dst.getFieldDataManager().readFromValue(saved, JavaValueOps.create(FieldDataHolderBlockEntity.VERSION));
+        dst.getFieldDataManager().readFromValue(saved, JavaValueOps.create(TestBlockEntity.DATA_VERSION));
         expectSaved("disk", src, dst);
 
         // writeAllToValue/readAllFromValue additionally carry managed-but-not-@SaveToDisk fields.
         Object all = src.getFieldDataManager().writeAllToValue(ops);
         TestBlockEntity dstAll = newEntity();
-        dstAll.getFieldDataManager().readAllFromValue(all, JavaValueOps.create(FieldDataHolderBlockEntity.VERSION));
+        dstAll.getFieldDataManager().readAllFromValue(all, JavaValueOps.create(TestBlockEntity.DATA_VERSION));
         expectSaved("diskAll", src, dstAll);
 
         // A field skipped by its skipWhen predicate or equal to its default must not appear in the map.
@@ -502,7 +502,7 @@ public final class TestBlockEntityTests {
         TestBlockEntity src = mutate(newEntity());
         CompoundTag tag = src.saveToTag();
 
-        expect("nbt.versionWritten", tag.getInt("field_data_dataVersion"), FieldDataHolderBlockEntity.VERSION);
+        expect("nbt.versionWritten", tag.getInt("field_data_dataVersion"), TestBlockEntity.DATA_VERSION);
         expect("nbt.saveArrayPresent", tag.get("field_save") instanceof ByteArrayTag, true);
         expect("nbt.saveArrayNotEmpty", tag.getByteArray("field_save").length > 0, true);
 
@@ -558,7 +558,7 @@ public final class TestBlockEntityTests {
         src.saveToItem(skippedTag, false);
         expect("item.payloadPresent",
                 skippedTag.get(FieldDataHolderBlockEntity.ITEM_DATA_KEY) instanceof ByteArrayTag, true);
-        expect("item.versionWritten", FieldDataHolderBlockEntity.VERSION,
+        expect("item.versionWritten", TestBlockEntity.DATA_VERSION,
                 skippedTag.getInt(FieldDataHolderBlockEntity.ITEM_DATA_VERSION_KEY));
         expect("item.skipWhenFilters", Set.of("itemOnly"), payloadKeys(skippedTag));
 
@@ -934,7 +934,7 @@ public final class TestBlockEntityTests {
         // Child manager: persisted and synced as one field.
         Object data = src.getFieldDataManager().writeToValue(JavaValueOps.INSTANCE);
         TestBlockEntity dst = newEntity();
-        dst.getFieldDataManager().readFromValue(data, JavaValueOps.create(FieldDataHolderBlockEntity.VERSION));
+        dst.getFieldDataManager().readFromValue(data, JavaValueOps.create(TestBlockEntity.DATA_VERSION));
         expect("child.ticks", dst.module.ticks, 900);
         expect("child.name", dst.module.name, "child");
         expect("child.values", dst.module.values, List.of(3, 4));

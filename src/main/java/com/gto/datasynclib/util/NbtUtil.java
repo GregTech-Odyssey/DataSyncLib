@@ -1,6 +1,8 @@
 package com.gto.datasynclib.util;
 
 import com.gto.datasynclib.datastream.codec.CustomTypes;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.buffer.ByteBufOutputStream;
@@ -33,10 +35,31 @@ public class NbtUtil {
     public final Function<CompoundTag, Map<String, Tag>> COMPOUND_TAG_MAP = t -> t.tags;
 
     /**
+     * The tag form of an NBT payload: the tag itself, on {@link NbtOps}. A tag carrier writes it with
+     * its own ops — a JSON document converts it — and the conversion is as faithful as NBT and JSON
+     * allow (JSON has one number type, so a tag read back from a document keeps its value, not its
+     * width).
+     */
+    public final Codec<Tag> TAG_CODEC = CustomTypes.tagCodec(NbtOps.INSTANCE);
+
+    private final Codec<CompoundTag> COMPOUND_CODEC = TAG_CODEC.flatXmap(
+            tag -> tag instanceof CompoundTag compound ? DataResult.success(compound)
+                    : DataResult.error(() -> "Not an NBT compound: " + tag),
+            DataResult::success);
+
+    private final Codec<ListTag> LIST_CODEC = TAG_CODEC.flatXmap(
+            tag -> tag instanceof ListTag list ? DataResult.success(list)
+                    : DataResult.error(() -> "Not an NBT list: " + tag),
+            DataResult::success);
+
+    /**
      * Wraps any {@link Tag} with a 1-byte type-ID prefix for run-time dispatch.
      * Supports all NBT types. Use this when the exact NBT type is unknown at codec-registration time.
+     *
+     * <p>Tag mode: the payload is the tag itself, and the 1-byte-prefixed body is the byte form it has
+     * always had, kept explicitly so a stored file keeps reading.</p>
      */
-    public final CustomTypes.Type<Tag> TAG_TYPE = CustomTypes.Type.<Tag>builder(0).write((t, b) -> {
+    public final CustomTypes.Type<Tag> TAG_TYPE = CustomTypes.Type.<Tag>tag(0, TAG_CODEC).write((t, b) -> {
         b.writeByte(t.getId());
         write(t, b);
     }).read(b -> read(b.readByte(), b)).build();
@@ -45,13 +68,13 @@ public class NbtUtil {
      * Wraps a {@link CompoundTag} directly without a type-ID prefix.
      * More compact than {@link #TAG_TYPE}. Use this when the type is statically known.
      */
-    public final CustomTypes.Type<CompoundTag> COMPOUND_TAG_TYPE = CustomTypes.Type.<CompoundTag>builder(1).write(NbtUtil::write).read(b -> (CompoundTag) read(Tag.TAG_COMPOUND, b)).build();
+    public final CustomTypes.Type<CompoundTag> COMPOUND_TAG_TYPE = CustomTypes.Type.<CompoundTag>tag(1, COMPOUND_CODEC).write(NbtUtil::write).read(b -> (CompoundTag) read(Tag.TAG_COMPOUND, b)).build();
 
     /**
      * Wraps a {@link ListTag} directly without a type-ID prefix.
      * More compact than {@link #TAG_TYPE}. Use this when the type is statically known.
      */
-    public final CustomTypes.Type<ListTag> LIST_TAG_TYPE = CustomTypes.Type.<ListTag>builder(2).write(NbtUtil::write).read(b -> (ListTag) read(Tag.TAG_LIST, b)).build();
+    public final CustomTypes.Type<ListTag> LIST_TAG_TYPE = CustomTypes.Type.<ListTag>tag(2, LIST_CODEC).write(NbtUtil::write).read(b -> (ListTag) read(Tag.TAG_LIST, b)).build();
 
     public Tag read(byte id, ByteBuf byteBuf) {
         return read(id, new ByteBufInputStream(byteBuf));

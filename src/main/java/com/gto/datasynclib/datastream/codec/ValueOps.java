@@ -24,7 +24,9 @@ import java.util.UUID;
  * like a DFU {@code Codec}, a {@link ValueCodec} has a single type parameter, the value it handles,
  * and the carrier is the runtime shape those values take on the way through. The interface is
  * written so another carrier (NBT, JSON, a wrapper type) can be added without touching a single
- * codec. Implementations are stateless, so each exposes a single {@code INSTANCE}.</p>
+ * codec: {@link JavaValueOps} is the native one, {@link JsonValueOps} the JSON tree and
+ * {@link NbtValueOps} the NBT tag tree.
+ * Implementations are stateless, so each exposes a single {@code INSTANCE}.</p>
  *
  * <h3>The type set and its ids</h3>
  * <p>{@link Type} is the value model, and its ids are the <strong>Data wire ids</strong> — the ids
@@ -1376,18 +1378,60 @@ public interface ValueOps {
      * {@link #getTypeId(Object)} and {@link #writeValue(Object, ByteBuf)} produce, and the layout the Data
      * type system stored a value in. This is what a field is persisted as, and because the ids are
      * Data's, a byte array written by one carrier reads in the other.
+     *
+     * <p>The buffer is a fresh <strong>unpooled heap</strong> buffer, and it starts at the capacity
+     * {@link #initialCapacity(Object)} reports for the value. Both matter for a save payload, which
+     * is a map of a few dozen entries written once and copied out once:</p>
+     * <ul>
+     *   <li><em>Unpooled, not {@link ByteBufAllocator#DEFAULT}.</em> The default allocator hands out
+     *       pooled <em>direct</em> memory, whose bytes have to be copied out of off-heap memory
+     *       anyway, on top of the pool's acquire/release bookkeeping. A plain {@code byte[]} that the
+     *       JVM allocates in its thread-local allocation buffer is cheaper for a payload this size,
+     *       and it is the same choice {@code com.gto.datasynclib.util.ByteBufUtil#writeToBytes}
+     *       already makes at every other {@code byte[]} boundary.</li>
+     *   <li><em>A size hint from the carrier, not the default 256 bytes.</em> Growing a buffer
+     *       reallocates the array and copies it, so a payload that does not fit 256 bytes is copied
+     *       several times on the way in — for a 100-entry map the growth alone was a sizeable share of
+     *       the call (see {@code FieldSaveBenchmark} in the development test package).
+     *       {@link #initialCapacity(Object)} is where the carrier says how big it expects the payload
+     *       to be; the hint only decides the initial capacity, a value that turns out bigger still
+     *       grows normally.</li>
+     * </ul>
+     *
+     * <p>The two changes are compatible with every stored file — the bytes are the same, only the
+     * buffer they were written through is. A carrier that writes into a buffer of its own (or keeps
+     * one around) can override this; the method is a default for the common case.</p>
      */
     default byte[] toBytes(Object value) {
-        var buf = ByteBufAllocator.DEFAULT.buffer();
+        var buf = Unpooled.buffer(initialCapacity(value));
         try {
             writeValue(value, buf);
             var bytes = new byte[buf.readableBytes()];
-            buf.getBytes(buf.readerIndex(), bytes);
+            buf.readBytes(bytes);
             return bytes;
         } finally {
             buf.release();
         }
     }
+
+    /**
+     * The capacity {@link #toBytes(Object)} starts its buffer at, for {@code value}.
+     *
+     * <p>The estimate belongs to the carrier, because only the carrier knows how many bytes its own
+     * layout spends on a container and its entries: the generic default is the 256 bytes the buffer
+     * started at before there was a hint at all, and a carrier with a denser (or fatter) layout
+     * overrides it. {@link JavaValueOps} does, deriving the figure from the Data layout: a
+     * string-keyed map's entries, a list's elements and the primitive-keyed maps and lists each get
+     * their own per-entry size. The default is deliberately not a formula over {@code Map.size()}:
+     * an entry's size is a property of the encoding, not of the abstraction.</p>
+     *
+     * <p>Only the initial capacity is decided here — a wrong guess costs a buffer resize, never
+     * correctness.</p>
+     */
+    default int initialCapacity(Object value) {
+        return 256;
+    }
+
 
     /**
      * Reads a {@link #toBytes(Object)} byte array back, id byte included.

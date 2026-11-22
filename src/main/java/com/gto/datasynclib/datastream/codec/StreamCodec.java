@@ -6,8 +6,10 @@ import com.mojang.datafixers.util.*;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.network.FriendlyByteBuf;
 
+import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Combined encoder/decoder interface for buffer-based network transmission, with the buffer type as
@@ -101,6 +103,47 @@ public interface StreamCodec<B, T> extends StreamDecoder<B, T>, StreamEncoder<B,
         };
     }
 
+    /**
+     * This codec, with a second one to fall back on when the first cannot read a value: encoding
+     * always uses {@code primary}, and decoding hands the buffer to {@code fallback} only when
+     * {@code primary} throws. Unlike the value-side {@link ValueCodec#either(ValueCodec, ValueCodec)},
+     * the buffer is rewound to where it was before the attempt, so a primary that read a few bytes
+     * before failing does not leave the fallback half-way through the payload.
+     *
+     * <p>Prefer {@code DiskByteBufCodecs.versioned(...)} when the format is stamped with a version —
+     * a version says which codec reads a value. This is for a wire shape that is not recorded and has
+     * to be recognised, so note what it hides: any failure of {@code primary}, including one that is
+     * not a shape mismatch, ends up in the fallback. If both fail, the fallback's exception is thrown
+     * with the primary's attached as suppressed.</p>
+     */
+    static <B extends ByteBuf, T> StreamCodec<B, T> either(StreamCodec<? super B, T> primary,
+                                                           StreamCodec<? super B, T> fallback) {
+        Objects.requireNonNull(primary, "primary");
+        Objects.requireNonNull(fallback, "fallback");
+        return new StreamCodec<>() {
+
+            @Override
+            public void encode(B buf, T value) {
+                primary.encode(buf, value);
+            }
+
+            @Override
+            public T decode(B buf) {
+                var mark = buf.readerIndex();
+                try {
+                    return primary.decode(buf);
+                } catch (RuntimeException primaryFailure) {
+                    buf.readerIndex(mark);
+                    try {
+                        return fallback.decode(buf);
+                    } catch (RuntimeException fallbackFailure) {
+                        fallbackFailure.addSuppressed(primaryFailure);
+                        throw fallbackFailure;
+                    }
+                }
+            }
+        };
+    }
 
     /**
      * Adapts a codec of another type through a pair of converter functions.
@@ -144,6 +187,33 @@ public interface StreamCodec<B, T> extends StreamDecoder<B, T>, StreamEncoder<B,
      */
     default <V> StreamCodec<B, V> convert(Function<? super V, ? extends T> encodeConverter, Function<? super T, ? extends V> decodeConverter) {
         return convert(this, encodeConverter, decodeConverter);
+    }
+    /**
+     * This codec with an invariant on the value: encoding and decoding both reject a value that does
+     * not pass {@code test}, with {@code message} and the value in the exception. Use it for a rule
+     * the wire shape cannot express — a range, a length, a count — so a payload that breaks it is
+     * rejected at the edge instead of reaching the field.
+     *
+     * @param test    the predicate a value has to pass
+     * @param message what the value is expected to satisfy, for the exception
+     */
+    default StreamCodec<B, T> validate(Predicate<? super T> test, String message) {
+        var codec = this;
+        return new StreamCodec<>() {
+
+            @Override
+            public void encode(B buf, T value) {
+                if (!test.test(value)) throw new IllegalArgumentException(message + " (got " + value + ")");
+                codec.encode(buf, value);
+            }
+
+            @Override
+            public T decode(B buf) {
+                var value = codec.decode(buf);
+                if (!test.test(value)) throw new IllegalArgumentException(message + " (got " + value + ")");
+                return value;
+            }
+        };
     }
 
     /**

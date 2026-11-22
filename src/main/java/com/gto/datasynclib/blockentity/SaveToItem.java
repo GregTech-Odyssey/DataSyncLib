@@ -34,7 +34,8 @@ import java.lang.annotation.Target;
  * <h3>Where the payload lives</h3>
  * <p>In the item's <strong>root tag</strong>, under {@code "fields"} (a byte array) and
  * {@code "fields_dataVersion"} (the
- * {@link com.gto.datasynclib.blockentity.FieldDataHolderBlockEntity#VERSION} it was written with).
+ * {@link com.gto.datasynclib.blockentity.FieldDataHolderBlockEntity#dataVersion() data version} it was
+ * written with).
  * The item stays a plain block item — nothing goes under {@code "BlockEntityTag"} — and the block
  * reads the tag back when it is placed.</p>
  *

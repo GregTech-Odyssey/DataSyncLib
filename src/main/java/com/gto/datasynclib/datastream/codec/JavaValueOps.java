@@ -3,6 +3,7 @@ package com.gto.datasynclib.datastream.codec;
 import com.gto.datasynclib.util.VarInts;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufOutputStream;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -689,16 +690,69 @@ public final class JavaValueOps implements ValueOps {
         };
     }
 
+    /**
+     * The {@link ValueOps#initialCapacity(Object) size hint} of the Data layout.
+     *
+     * <p>Here the size of an entry is known, because the layout is: a container writes its type id, a
+     * VarInt count, then a key and a value per entry (a list only a value). The figures below are one
+     * key plus one scalar value for the shape the value actually is — 24 bytes for a string-keyed map
+     * entry, 16/20 for the primitive-keyed maps (a VarInt/VarLong key), 4/8 for the fastutil
+     * primitive lists (their entries are packed into the array the list is written as), 12 for a
+     * list element. The first 32/64 bytes cover the type id, the count and the smallest entries.</p>
+     *
+     * <p>Deliberately pessimistic: one allocation up front is cheaper than growing, and the excess is
+     * at most as large as the payload itself. A container of thousands of entries reserves only a
+     * prefix — the entry count is capped and the rest grows normally.</p>
+     */
+    @Override
+    public int initialCapacity(Object value) {
+        // how many entries the hint measures; a bigger container grows instead of reserving up front
+        final int entryLimit = 512;
+        return switch (value) {
+            case null -> 16;
+            // the primitive-keyed maps are not java.util.Maps, so they are not caught by Map below
+            case Int2ObjectMap<?> map -> 64 + Math.min(map.size(), entryLimit) * 16;
+            case Long2ObjectMap<?> map -> 64 + Math.min(map.size(), entryLimit) * 20;
+            // the fastutil primitive lists are Lists, but are stored as primitive arrays, so they have
+            // to be named before List — the same order writeValue uses
+            case IntList list -> 16 + Math.min(list.size(), entryLimit) * 4;
+            case LongList list -> 16 + Math.min(list.size(), entryLimit) * 8;
+            case Map<?, ?> map -> 64 + Math.min(map.size(), entryLimit) * 24;
+            case List<?> list -> 32 + Math.min(list.size(), entryLimit) * 12;
+            default -> 256;
+        };
+    }
+
+    /**
+     * The capacity a read-side container is created with — a different question from
+     * {@link #initialCapacity(Object)}, which sizes the write buffer a value is encoded into.
+     */
     public static int initialCapacity(int size) {
         return Math.min(size, ByteBufCodecs.MAX_INITIAL_COLLECTION_SIZE);
     }
 
     public static void writeString(ByteBuf stream, String value) {
-        writeByteArray(stream, value.getBytes(StandardCharsets.UTF_8));
+        // The length prefix comes first, then the UTF-8 bytes are encoded straight into the buffer.
+        // `value.getBytes(UTF_8)` would allocate a byte[] per string only to copy it into the buffer,
+        // which for a save payload — a key per field, every save — is most of what writing a string
+        // costs. `utf8Bytes` is the same encoding, measured without allocating it.
+        VarInts.write(stream, ByteBufUtil.utf8Bytes(value));
+        stream.writeCharSequence(value, StandardCharsets.UTF_8);
     }
 
     public static String readString(ByteBuf stream) {
-        return new String(readByteArray(stream), StandardCharsets.UTF_8);
+        var length = VarInts.read(stream);
+        // readCharSequence decodes straight out of the buffer, but unlike readBytes it does not check
+        // the frame against writerIndex: on a truncated payload it would silently decode the buffer's
+        // spare capacity instead of failing. Keep the failure the byte[] form raised.
+        if (length < 0 || length > stream.readableBytes()) {
+            throw new IndexOutOfBoundsException("String of " + length + " bytes, "
+                    + stream.readableBytes() + " readable");
+        }
+        // One allocation (the String) instead of the byte[] plus the String, and one copy instead of
+        // two — on a heap buffer the decoder reads the payload where it already lies. toString() is
+        // the CharSequence's own String (free for a String), which keeps the cast out of it.
+        return stream.readCharSequence(length, StandardCharsets.UTF_8).toString();
     }
 
     public static void writeByteArray(ByteBuf stream, byte[] value) {
