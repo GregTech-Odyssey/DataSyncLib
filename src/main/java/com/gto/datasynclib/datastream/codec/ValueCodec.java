@@ -1520,9 +1520,10 @@ public interface ValueCodec<T> extends ValueDecoder<T>, ValueEncoder<T> {
      *
      * @param version  the first data version {@code current} reads — the version a holder writes now
      * @param current  the codec of the current shape
-     * @param previous the codec of the shape before it
+     * @param previous the decoder of the shape before it — only its read half is used, since every
+     *                 write is {@code current}
      */
-    static <T> ValueCodec<T> versioned(int version, ValueCodec<T> current, ValueCodec<T> previous) {
+    static <T> ValueCodec<T> versioned(int version, ValueCodec<T> current, ValueDecoder<? extends T> previous) {
         return new ValueCodec<>() {
 
             @Override
@@ -1538,27 +1539,28 @@ public interface ValueCodec<T> extends ValueDecoder<T>, ValueEncoder<T> {
         };
     }
     /**
-     * {@link #versioned(int, ValueCodec, ValueCodec)} with this codec as the current one:
+     * {@link #versioned(int, ValueCodec, ValueDecoder)} with this codec as the current one:
      * {@code CURRENT.versioned(2, OLD)}. The fluent form exists because the common case is a field
-     * that keeps one current codec and gains another one per format change.
+     * that keeps one current codec and gains another one per format change; {@code OLD} only has to
+     * read, so a {@link ValueDecoder} is enough.
      */
-    default ValueCodec<T> versioned(int version, ValueCodec<T> previous) {
+    default ValueCodec<T> versioned(int version, ValueDecoder<? extends T> previous) {
         return versioned(version, this, previous);
     }
 
     /**
-     * This codec, with a second one to fall back on when it cannot read a value: encoding always
-     * uses {@code primary}, and decoding hands the value to {@code fallback} only when
-     * {@code primary} throws.
+     * This codec, with a decoder to fall back on when it cannot read a value: encoding always uses
+     * {@code primary}, and decoding hands the value to {@code fallback} only when {@code primary}
+     * throws. The fallback only reads, so a {@link ValueDecoder} is all it has to be.
      *
-     * <p>Prefer {@link #versioned(int, ValueCodec, ValueCodec)} when the format is stamped with a
+     * <p>Prefer {@link #versioned(int, ValueCodec, ValueDecoder)} when the format is stamped with a
      * version — a version says which codec reads a value. This is for data whose shape is not
      * recorded and has to be recognised, so note what it hides: any failure of {@code primary},
      * including one that is not a shape mismatch, ends up in the fallback. If both fail, the
      * fallback's exception is thrown with the primary's attached as suppressed, so the original
      * problem is not lost.</p>
      */
-    static <T> ValueCodec<T> either(ValueCodec<T> primary, ValueCodec<T> fallback) {
+    static <T> ValueCodec<T> either(ValueCodec<T> primary, ValueDecoder<? extends T> fallback) {
         return new ValueCodec<>() {
 
             @Override

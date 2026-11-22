@@ -1108,8 +1108,8 @@ public final class DataSyncSelfTests {
     }
 
     /**
-     * Covers {@link ValueCodec#versioned(int, ValueCodec, ValueCodec)},
-     * {@link DataSyncCodec#versioned(int, DataSyncCodec, DataSyncCodec)} and
+     * Covers {@link ValueCodec#versioned(int, ValueCodec, ValueDecoder)},
+     * {@link DataSyncCodec#versioned(int, DataSyncCodec, ValueDecoder)} and
      * {@link DiskByteBufCodecs#versioned(int, StreamCodec, StreamCodec)}: a value written before the
      * version bump decodes through the old codec, a current (or newer) one through the current codec,
      * encoding is always current, a chain walks more than one step, the combined codec's network half
@@ -1155,8 +1155,7 @@ public final class DataSyncSelfTests {
         StreamCodec<FriendlyByteBuf, Integer> wireBefore = StreamCodec.of(
                 (buf, value) -> buf.writeVarInt(value),
                 FriendlyByteBuf::readVarInt);
-        var combined = DataSyncCodec.versioned(2, DataSyncCodec.of(wireNow, v2),
-                DataSyncCodec.of(wireBefore, v1));
+        var combined = DataSyncCodec.versioned(2, DataSyncCodec.of(wireNow, v2), v1);
 
         expect("codec.version.combined.oldDisk", Objects.equals(21, combined.decode(JavaValueOps.INSTANCE,
                 v1.encode(JavaValueOps.INSTANCE, 21))));
@@ -1177,12 +1176,21 @@ public final class DataSyncSelfTests {
         expect("codec.version.fluent", Objects.equals(17, fluent.decode(JavaValueOps.INSTANCE,
                 v1.encode(JavaValueOps.INSTANCE, 17))));
 
-        var combinedFluent = DataSyncCodec.of(wireNow, v2).versioned(2, DataSyncCodec.of(wireBefore, v1));
+        var combinedFluent = DataSyncCodec.of(wireNow, v2).versioned(2, v1);
         expect("codec.version.combined.fluent", Objects.equals(26, combinedFluent.decode(JavaValueOps.INSTANCE,
                 v1.encode(JavaValueOps.INSTANCE, 26))));
 
+        // previous and fallback only have to read, so a bare decoder is enough
+        var decoderOnly = ValueCodec.<Integer>versioned(2, v2, (ops, data) -> ops.getInt(data));
+        expect("codec.version.decoderOnly", Objects.equals(30, decoderOnly.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 30))));
+        var eitherDecoder = ValueCodec.<Integer>either(v2, (ops, data) -> ops.getInt(data));
+        expect("codec.either.decoderOnly", Objects.equals(31, eitherDecoder.decode(JavaValueOps.INSTANCE,
+                v1.encode(JavaValueOps.INSTANCE, 31))));
+
         // the stream form: a VersionedFriendlyByteBuf carries the version, a plain one is current
-        var streamVersioned = DiskByteBufCodecs.versioned(2, wireNow, wireBefore);
+        StreamDecoder<FriendlyByteBuf, Integer> oldReader = FriendlyByteBuf::readVarInt;
+        var streamVersioned = DiskByteBufCodecs.versioned(2, wireNow, oldReader);
         var oldVersion = new VersionedFriendlyByteBuf(Unpooled.buffer(), 1);
         try {
             wireBefore.encode(oldVersion, 18);
@@ -1224,7 +1232,7 @@ public final class DataSyncSelfTests {
                 v1.encode(JavaValueOps.INSTANCE, 25))));
         // either on the wire: the primary reads its shape, and a failed attempt is rewound so the
         // fallback starts where the primary did
-        var eitherStream = StreamCodec.<FriendlyByteBuf, Integer>either(wireNow, wireBefore);
+        var eitherStream = StreamCodec.<FriendlyByteBuf, Integer>either(wireNow, oldReader);
         var currentShape = new FriendlyByteBuf(Unpooled.buffer());
         try {
             wireNow.encode(currentShape, 27);

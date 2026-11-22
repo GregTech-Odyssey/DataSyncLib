@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 26.11.4 (2026-11-22)
 
 - **Save-path throughput**: `ValueOps.toBytes` writes through a fresh unpooled **heap** buffer, sized
   by the new `ValueOps.initialCapacity(Object)` — the carrier's own estimate, `256` in the interface
@@ -65,7 +65,8 @@
   `version` with `previous` and every other value with `current`, while always writing `current` — the
   version is the one the holder stamped and hands back through `ValueOps.dataVersion()`, so no byte is
   added to the payload. Chained calls cover several generations
-  (`versioned(3, v3, versioned(2, v2, v1))`), and the instance form reads `CURRENT.versioned(3, OLD)`.
+  (`versioned(3, v3, versioned(2, v2, v1))`); `previous` only has to decode, so a `ValueDecoder` is
+  enough, and the instance form reads `CURRENT.versioned(3, OLD)`.
   `DiskByteBufCodecs.versioned(...)` branches the same way on the version a `VersionedFriendlyByteBuf`
   carries — which is what `FileUtil.readVersioned` hands a codec — and casts rather than checks,
   because that half only ever sees a versioned buffer. `DataSyncCodec.versioned(...)` pairs both
@@ -79,10 +80,10 @@
 - **Codec checks and fallbacks**: `ValueCodec.validate(predicate, message)` (`StreamCodec` has the same)
   rejects a value that breaks an invariant on both encode and decode, and `CombinedCodec` validates
   both halves at once; `ValueCodec.either(primary, fallback)` reads data whose shape is not stamped
-  with a version by trying the primary and falling back once, keeping the primary's failure as
-  suppressed when both fail; `StreamCodec.either(primary, fallback)` is the wire form and rewinds the
-  buffer before the fallback, so a primary that read a few bytes first does not leave the fallback
-  half-way through the payload (a failed attempt is still consumed on success only);
+  with a version by trying the primary and falling back once (`fallback` only decodes), keeping the
+  primary's failure as suppressed when both fail; `StreamCodec.either(primary, fallback)` is the wire
+  form (`fallback` only decodes) and rewinds the buffer before the fallback, so a primary that read a
+  few bytes first does not leave the fallback half-way through the payload;
   `ValueCodec.list(maxSize)` caps the element count on both sides. Stream `list`/`optional` remain in
   `ByteBufCodecs`, where they have a buffer to frame with; its `either` is the different,
   discriminator-based union, not this fallback.

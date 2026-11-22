@@ -104,9 +104,9 @@ public interface StreamCodec<B, T> extends StreamDecoder<B, T>, StreamEncoder<B,
     }
 
     /**
-     * This codec, with a second one to fall back on when the first cannot read a value: encoding
-     * always uses {@code primary}, and decoding hands the buffer to {@code fallback} only when
-     * {@code primary} throws. Unlike the value-side {@link ValueCodec#either(ValueCodec, ValueCodec)},
+     * This codec, with a decoder to fall back on when the first cannot read a value: encoding always
+     * uses {@code primary}, and decoding hands the buffer to {@code fallback} only when
+     * {@code primary} throws. The fallback only reads, so a {@link StreamDecoder} is all it has to be. Unlike the value-side {@link ValueCodec#either(ValueCodec, ValueCodec)},
      * the buffer is rewound to where it was before the attempt, so a primary that read a few bytes
      * before failing does not leave the fallback half-way through the payload.
      *
@@ -117,9 +117,7 @@ public interface StreamCodec<B, T> extends StreamDecoder<B, T>, StreamEncoder<B,
      * with the primary's attached as suppressed.</p>
      */
     static <B extends ByteBuf, T> StreamCodec<B, T> either(StreamCodec<? super B, T> primary,
-                                                           StreamCodec<? super B, T> fallback) {
-        Objects.requireNonNull(primary, "primary");
-        Objects.requireNonNull(fallback, "fallback");
+                                                           StreamDecoder<? super B, ? extends T> fallback) {
         return new StreamCodec<>() {
 
             @Override

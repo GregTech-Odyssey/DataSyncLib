@@ -1,6 +1,7 @@
 package com.gto.datasynclib.util;
 
 import com.gto.datasynclib.datastream.codec.StreamCodec;
+import com.gto.datasynclib.datastream.codec.StreamDecoder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -80,11 +81,12 @@ public interface DiskByteBufCodecs extends ByteBufCodecExtends {
      *
      * @param version  the first version {@code current} reads
      * @param current  the codec of the current shape
-     * @param previous the codec of the shape before it
+     * @param previous the decoder of the shape before it — only its read half is used, since every
+     *                 write is {@code current}
      */
     static <T> StreamCodec<FriendlyByteBuf, T> versioned(int version,
                                                          StreamCodec<? super FriendlyByteBuf, T> current,
-                                                         StreamCodec<? super FriendlyByteBuf, T> previous) {
+                                                         StreamDecoder<? super FriendlyByteBuf, ? extends T> previous) {
         return new StreamCodec<>() {
 
             @Override
@@ -96,7 +98,7 @@ public interface DiskByteBufCodecs extends ByteBufCodecExtends {
             public T decode(FriendlyByteBuf buf) {
                 var versioned = (VersionedFriendlyByteBuf) buf;
                 @SuppressWarnings("unchecked")
-                var codec = (StreamCodec<FriendlyByteBuf, T>) (versioned.version() < version ? previous : current);
+                var codec = (StreamDecoder<FriendlyByteBuf, T>) (versioned.version() < version ? previous : current);
                 return codec.decode(buf);
             }
         };

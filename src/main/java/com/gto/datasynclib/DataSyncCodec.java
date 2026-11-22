@@ -338,7 +338,7 @@ public final class DataSyncCodec<T> implements CombinedCodec<T> {
 
     /**
      * A combined codec whose <strong>disk half</strong> is
-     * {@link ValueCodec#versioned(int, ValueCodec, ValueCodec)} and whose <strong>network half</strong>
+     * {@link ValueCodec#versioned(int, ValueCodec, ValueDecoder)} and whose <strong>network half</strong>
      * is {@code current}'s.
      *
      * <p>A wire value carries no version of its own: the network is the same build on both ends, so it
@@ -355,17 +355,17 @@ public final class DataSyncCodec<T> implements CombinedCodec<T> {
      *
      * @param version  the first data version {@code current} reads
      * @param current  the codec of the current shape, both halves
-     * @param previous the previous shape's codec — only its disk half is used
+     * @param previous the previous shape's decoder — only its disk half is used
      */
-    public static <T> DataSyncCodec<T> versioned(int version, DataSyncCodec<T> current, DataSyncCodec<T> previous) {
+    public static <T> DataSyncCodec<T> versioned(int version, DataSyncCodec<T> current, ValueDecoder<? extends T> previous) {
         return of(current.toStreamCodec(),
-                ValueCodec.versioned(version, current.toValueCodec(), previous.toValueCodec()));
+                ValueCodec.versioned(version, current.toValueCodec(), previous));
     }
     /**
-     * {@link #versioned(int, DataSyncCodec, DataSyncCodec)} with this codec as the current one:
+     * {@link #versioned(int, DataSyncCodec, ValueDecoder)} with this codec as the current one:
      * {@code CURRENT.versioned(2, OLD)}.
      */
-    public DataSyncCodec<T> versioned(int version, DataSyncCodec<T> previous) {
+    public DataSyncCodec<T> versioned(int version, ValueDecoder<? extends T> previous) {
         return versioned(version, this, previous);
     }
     /**

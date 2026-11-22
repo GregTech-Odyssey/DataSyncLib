@@ -165,7 +165,7 @@ repositories {
 }
 
 dependencies {
-    implementation fg.deobf("com.gto:datasynclib-forge-1.20.1:26.9.4")
+    implementation fg.deobf("com.gto:datasynclib-forge-1.20.1:26.11.4")
 }
 ```
 
