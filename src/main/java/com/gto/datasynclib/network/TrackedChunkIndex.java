@@ -1,7 +1,6 @@
 package com.gto.datasynclib.network;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -9,16 +8,11 @@ import net.minecraft.world.level.ChunkPos;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Lock-free concurrent index of chunks currently watched by at least one player on each server level.
- *
- * <p>Updated exclusively on the server main thread via Forge chunk-watch events; read from any thread
- * (including {@code DataSyncEvent.SERVER_ASYNC_TICK_EXECUTOR}) through a single volatile snapshot
- * reference per level so untracked loaded chunks skip incremental sync serialization without touching
- * non-thread-safe {@code ChunkMap} internals.</p>
+ * Each level owns its watcher counts. Forge events and async sync workers share a short
+ * per-level lock so changes never require copying every tracked chunk.
  */
 public final class TrackedChunkIndex {
 
-    private static final LongOpenHashSet EMPTY = new LongOpenHashSet(0);
     private static final ConcurrentHashMap<ServerLevel, LevelTracker> LEVELS = new ConcurrentHashMap<>();
 
     private TrackedChunkIndex() {}
@@ -45,47 +39,26 @@ public final class TrackedChunkIndex {
      * Safe to call from off-thread sync workers.
      */
     public static boolean isTracked(ServerLevel level, BlockPos pos) {
-        var server = level.getServer();
-        if (server == null || server.getPlayerCount() == 0) return false;
         var tracker = LEVELS.get(level);
-        if (tracker == null) return false;
-        var snapshot = tracker.trackedSnapshot;
-        return !snapshot.isEmpty() && snapshot.contains(ChunkPos.asLong(pos));
+        return tracker != null && tracker.contains(ChunkPos.asLong(pos));
     }
 
     private static final class LevelTracker {
 
         private final Long2IntOpenHashMap watcherCounts = new Long2IntOpenHashMap();
-        private volatile LongOpenHashSet trackedSnapshot = EMPTY;
 
-        private LevelTracker() {
-            watcherCounts.defaultReturnValue(0);
+        private synchronized boolean contains(long chunkKey) {
+            return watcherCounts.containsKey(chunkKey);
         }
 
-        private void watch(long chunkKey) {
-            int prev = watcherCounts.addTo(chunkKey, 1);
-            if (prev == 0) {
-                var next = trackedSnapshot.isEmpty() ? new LongOpenHashSet(4) : trackedSnapshot.clone();
-                next.add(chunkKey);
-                trackedSnapshot = next;
-            }
+        private synchronized void watch(long chunkKey) {
+            watcherCounts.addTo(chunkKey, 1);
         }
 
-        private void unwatch(long chunkKey) {
-            int prev = watcherCounts.get(chunkKey);
-            if (prev <= 0) return;
-            if (prev == 1) {
-                watcherCounts.remove(chunkKey);
-                if (watcherCounts.isEmpty()) {
-                    trackedSnapshot = EMPTY;
-                } else {
-                    var next = trackedSnapshot.clone();
-                    next.remove(chunkKey);
-                    trackedSnapshot = next;
-                }
-            } else {
-                watcherCounts.put(chunkKey, prev - 1);
-            }
+        private synchronized void unwatch(long chunkKey) {
+            int count = watcherCounts.get(chunkKey);
+            if (count == 1) watcherCounts.remove(chunkKey);
+            else if (count > 1) watcherCounts.put(chunkKey, count - 1);
         }
     }
 }
