@@ -1,10 +1,11 @@
 package com.gto.datasynclib.network;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -26,6 +27,11 @@ public final class TrackedChunkIndex {
         if (tracker != null) tracker.unwatch(pos.toLong(), playerId);
     }
 
+    public static void onChunkUnload(ServerLevel level, ChunkPos pos) {
+        var tracker = LEVELS.get(level);
+        if (tracker != null) tracker.unload(pos.toLong());
+    }
+
     public static void onLevelUnload(ServerLevel level) {
         LEVELS.remove(level);
     }
@@ -45,21 +51,23 @@ public final class TrackedChunkIndex {
 
     private static final class LevelTracker {
 
-        private final ConcurrentHashMap<Long, Set<UUID>> watchers = new ConcurrentHashMap<>();
+        private final Long2ObjectOpenHashMap<ObjectOpenHashSet<UUID>> watchers = new Long2ObjectOpenHashMap<>();
 
-        private boolean contains(long chunkKey) {
+        private synchronized boolean contains(long chunkKey) {
             return watchers.containsKey(chunkKey);
         }
 
-        private void watch(long chunkKey, UUID playerId) {
-            watchers.computeIfAbsent(chunkKey, ignored -> ConcurrentHashMap.newKeySet()).add(playerId);
+        private synchronized void watch(long chunkKey, UUID playerId) {
+            watchers.computeIfAbsent(chunkKey, ignored -> new ObjectOpenHashSet<>(1)).add(playerId);
         }
 
-        private void unwatch(long chunkKey, UUID playerId) {
-            watchers.computeIfPresent(chunkKey, (ignored, players) -> {
-                players.remove(playerId);
-                return players.isEmpty() ? null : players;
-            });
+        private synchronized void unwatch(long chunkKey, UUID playerId) {
+            var players = watchers.get(chunkKey);
+            if (players != null && players.remove(playerId) && players.isEmpty()) watchers.remove(chunkKey);
+        }
+
+        private synchronized void unload(long chunkKey) {
+            watchers.remove(chunkKey);
         }
     }
 }
