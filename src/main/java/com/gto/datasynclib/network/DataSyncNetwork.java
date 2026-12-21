@@ -163,9 +163,15 @@ public class DataSyncNetwork {
     public void syncBlockEntityToClient(@NotNull BlockEntity be, boolean all, boolean autoDetectOnly) {
         if (be instanceof IFieldDataHolder holder
                 && be.getLevel() instanceof ServerLevel level
-                && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
+                && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)) {
+            boolean tracked = all || TrackedChunkIndex.isTracked(level, be.getBlockPos());
+            if (!tracked && autoDetectOnly) {
+                return;
+            }
+            if (!holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) return;
+            if (!tracked) return;
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
+            if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
             level.getServer().execute(() ->
                     CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with(() -> level.getChunkAt(be.getBlockPos())), packet));
@@ -190,6 +196,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.CLIENT)
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
+            if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
             Minecraft.getInstance().execute(() -> CHANNEL.sendToServer(packet));
         }
@@ -213,6 +220,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
+            if (data.length == 0) return;
             var packet = new EntitySyncPacket(entity.getId(), data);
             level.getServer().execute(() ->
                     CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), packet));
@@ -236,6 +244,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.CLIENT)
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
+            if (data.length == 0) return;
             var packet = new EntitySyncPacket(entity.getId(), data);
             Minecraft.getInstance().execute(() -> CHANNEL.sendToServer(packet));
         }
