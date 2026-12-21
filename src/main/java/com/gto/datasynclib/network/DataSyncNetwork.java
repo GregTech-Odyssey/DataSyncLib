@@ -164,10 +164,12 @@ public class DataSyncNetwork {
         if (be instanceof IFieldDataHolder holder
                 && be.getLevel() instanceof ServerLevel level
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)) {
-            if (!all && !TrackedChunkIndex.isTracked(level, be.getBlockPos())) {
+            boolean tracked = all || TrackedChunkIndex.isTracked(level, be.getBlockPos());
+            if (!tracked && autoDetectOnly) {
                 return;
             }
             if (!holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) return;
+            if (!tracked) return;
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
             if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);

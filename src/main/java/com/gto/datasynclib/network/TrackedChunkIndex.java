@@ -1,15 +1,15 @@
 package com.gto.datasynclib.network;
 
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Each level owns its watcher counts. Forge events and async sync workers share a short
- * per-level lock so changes never require copying every tracked chunk.
+ * Each level tracks the players that have actually started watching each chunk.
  */
 public final class TrackedChunkIndex {
 
@@ -17,13 +17,13 @@ public final class TrackedChunkIndex {
 
     private TrackedChunkIndex() {}
 
-    public static void onChunkWatch(ServerLevel level, ChunkPos pos) {
-        LEVELS.computeIfAbsent(level, ignored -> new LevelTracker()).watch(pos.toLong());
+    public static void onChunkWatch(ServerLevel level, ChunkPos pos, UUID playerId) {
+        LEVELS.computeIfAbsent(level, ignored -> new LevelTracker()).watch(pos.toLong(), playerId);
     }
 
-    public static void onChunkUnwatch(ServerLevel level, ChunkPos pos) {
+    public static void onChunkUnwatch(ServerLevel level, ChunkPos pos, UUID playerId) {
         var tracker = LEVELS.get(level);
-        if (tracker != null) tracker.unwatch(pos.toLong());
+        if (tracker != null) tracker.unwatch(pos.toLong(), playerId);
     }
 
     public static void onLevelUnload(ServerLevel level) {
@@ -45,20 +45,21 @@ public final class TrackedChunkIndex {
 
     private static final class LevelTracker {
 
-        private final Long2IntOpenHashMap watcherCounts = new Long2IntOpenHashMap();
+        private final ConcurrentHashMap<Long, Set<UUID>> watchers = new ConcurrentHashMap<>();
 
-        private synchronized boolean contains(long chunkKey) {
-            return watcherCounts.containsKey(chunkKey);
+        private boolean contains(long chunkKey) {
+            return watchers.containsKey(chunkKey);
         }
 
-        private synchronized void watch(long chunkKey) {
-            watcherCounts.addTo(chunkKey, 1);
+        private void watch(long chunkKey, UUID playerId) {
+            watchers.computeIfAbsent(chunkKey, ignored -> ConcurrentHashMap.newKeySet()).add(playerId);
         }
 
-        private synchronized void unwatch(long chunkKey) {
-            int count = watcherCounts.get(chunkKey);
-            if (count == 1) watcherCounts.remove(chunkKey);
-            else if (count > 1) watcherCounts.put(chunkKey, count - 1);
+        private void unwatch(long chunkKey, UUID playerId) {
+            watchers.computeIfPresent(chunkKey, (ignored, players) -> {
+                players.remove(playerId);
+                return players.isEmpty() ? null : players;
+            });
         }
     }
 }

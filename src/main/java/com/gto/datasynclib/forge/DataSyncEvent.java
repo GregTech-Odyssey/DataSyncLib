@@ -46,9 +46,9 @@ public final class DataSyncEvent {
                     TrackedChunkIndex.clearAll();
                 });
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ChunkWatchEvent.Watch.class,
-                (ChunkWatchEvent.Watch event) -> TrackedChunkIndex.onChunkWatch(event.getLevel(), event.getPos()));
+                (ChunkWatchEvent.Watch event) -> TrackedChunkIndex.onChunkWatch(event.getLevel(), event.getPos(), event.getPlayer().getUUID()));
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ChunkWatchEvent.UnWatch.class,
-                (ChunkWatchEvent.UnWatch event) -> TrackedChunkIndex.onChunkUnwatch(event.getLevel(), event.getPos()));
+                (ChunkWatchEvent.UnWatch event) -> TrackedChunkIndex.onChunkUnwatch(event.getLevel(), event.getPos(), event.getPlayer().getUUID()));
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, LevelEvent.Unload.class,
                 (LevelEvent.Unload event) -> {
                     if (event.getLevel() instanceof ServerLevel serverLevel) {
