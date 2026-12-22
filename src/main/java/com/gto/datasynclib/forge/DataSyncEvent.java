@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraftforge.event.level.ChunkWatchEvent;
 import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.event.server.ServerAboutToStartEvent;
@@ -61,6 +62,12 @@ public final class DataSyncEvent {
                 (PlayerEvent.PlayerChangedDimensionEvent event) -> {
                     if (event.getEntity() instanceof ServerPlayer player) {
                         TrackedChunkIndex.onPlayerChangedDimension(event.getFrom(), player.getUUID());
+                    }
+                });
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ChunkEvent.Unload.class,
+                (ChunkEvent.Unload event) -> {
+                    if (event.getLevel() instanceof ServerLevel serverLevel) {
+                        TrackedChunkIndex.onChunkUnload(serverLevel, event.getChunk().getPos());
                     }
                 });
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, LevelEvent.Unload.class,
