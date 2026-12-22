@@ -1,8 +1,10 @@
 package com.gto.datasynclib.network;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 
 import java.util.Set;
 import java.util.UUID;
@@ -24,6 +26,16 @@ public final class TrackedChunkIndex {
     public static void onChunkUnwatch(ServerLevel level, ChunkPos pos, UUID playerId) {
         var tracker = LEVELS.get(level);
         if (tracker != null) tracker.unwatch(pos.toLong(), playerId);
+    }
+
+    public static void onPlayerRemoved(UUID playerId) {
+        LEVELS.values().forEach(tracker -> tracker.removePlayer(playerId));
+    }
+
+    public static void onPlayerChangedDimension(ResourceKey<Level> from, UUID playerId) {
+        LEVELS.forEach((level, tracker) -> {
+            if (level.dimension().equals(from)) tracker.removePlayer(playerId);
+        });
     }
 
     public static void onLevelUnload(ServerLevel level) {
@@ -53,6 +65,13 @@ public final class TrackedChunkIndex {
 
         private void watch(long chunkKey, UUID playerId) {
             watchers.computeIfAbsent(chunkKey, ignored -> ConcurrentHashMap.newKeySet()).add(playerId);
+        }
+
+        private void removePlayer(UUID playerId) {
+            watchers.forEach((chunkKey, players) -> watchers.computeIfPresent(chunkKey, (ignored, current) -> {
+                current.remove(playerId);
+                return current.isEmpty() ? null : current;
+            }));
         }
 
         private void unwatch(long chunkKey, UUID playerId) {
