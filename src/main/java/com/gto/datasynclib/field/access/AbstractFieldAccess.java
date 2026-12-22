@@ -61,6 +61,7 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
     protected T instance;
 
     protected boolean changed;
+    private boolean pendingArraySync;
 
     protected AbstractFieldAccess(DataFieldDefinition<T> definition) {
         this.definition = definition;
@@ -102,7 +103,8 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
             return true;
         }
         if (instance == null) return changed;
-        if (hasChange(side, instance, autoDetectOnly)) {
+        if (hasChange(side, instance, autoDetectOnly) || pendingArraySync) {
+            pendingArraySync = false;
             markAsChanged(source);
             return true;
         }
@@ -120,7 +122,13 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
                 definition.encode(source, value, data);
             }
         }
-        if (value != null) doWriteBuffer(side, value, data, writeAll);
+        if (value != null) {
+            doWriteBuffer(side, value, data, writeAll);
+            if (writeAll && side == LogicalSide.SERVER && value.getClass().isArray() && value.getClass().componentType().isPrimitive()) {
+                // A chunk snapshot goes to one player; keep changes since the last broadcast for existing watchers.
+                pendingArraySync |= changed | hasChange(side, value, true);
+            }
+        }
     }
 
     @Override
