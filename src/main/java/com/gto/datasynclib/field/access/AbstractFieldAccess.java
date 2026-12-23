@@ -61,7 +61,8 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
     protected T instance;
 
     protected boolean changed;
-    private boolean pendingArraySync;
+    // A replacement may have only default values and no dirty fields of its own.
+    protected boolean replaced;
 
     protected AbstractFieldAccess(DataFieldDefinition<T> definition) {
         this.definition = definition;
@@ -85,6 +86,7 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
     @Override
     public void clearChanged(@NotNull Object source) {
         changed = false;
+        replaced = false;
     }
 
     @Override
@@ -93,18 +95,25 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
     }
 
     @Override
+    public boolean mustDetect() {
+        // More slots can change while a previous update is still pending.
+        return instance != null && instance.getClass().isArray();
+    }
+
+    @Override
     public boolean detectChange(@NotNull LogicalSide side, @NotNull Object source, boolean autoDetectOnly) {
+        var previous = this.instance;
         var instance = getInstance(source);
         if (definition.skipSync(side, source, instance)) return false;
-        if (this.instance != instance) {
+        if (previous != instance) {
             this.instance = instance;
+            replaced = true;
             markAsChanged(source);
-            if (instance != null && mustDetect()) hasChange(side, instance, autoDetectOnly);
+            if (instance != null) hasChange(side, instance, autoDetectOnly);
             return true;
         }
         if (instance == null) return changed;
-        if (hasChange(side, instance, autoDetectOnly) || pendingArraySync) {
-            pendingArraySync = false;
+        if (hasChange(side, instance, autoDetectOnly)) {
             markAsChanged(source);
             return true;
         }
@@ -122,13 +131,7 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
                 definition.encode(source, value, data);
             }
         }
-        if (value != null) {
-            doWriteBuffer(side, value, data, writeAll);
-            if (writeAll && side == LogicalSide.SERVER && value.getClass().isArray() && value.getClass().componentType().isPrimitive()) {
-                // A chunk snapshot goes to one player; keep changes since the last broadcast for existing watchers.
-                pendingArraySync |= changed | hasChange(side, value, true);
-            }
-        }
+        if (value != null) doWriteBuffer(side, value, data, writeAll || replaced);
     }
 
     @Override
@@ -206,7 +209,7 @@ public abstract class AbstractFieldAccess<T> implements DataField<T> {
      *
      * <p>Called from {@link #detectChange} in two situations:</p>
      * <ol>
-     *   <li>the instance reference changed and {@link #mustDetect()} is {@code true} — the
+     *   <li>the instance reference changed — the
      *       field is already dirty, so the return value only feeds the internal snapshot;</li>
      *   <li>the reference is unchanged — the return value decides whether the field counts
      *       as changed.</li>

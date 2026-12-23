@@ -27,7 +27,7 @@ public final class SerializableAccess extends AbstractFieldAccess<IDataSerializa
 
     @Override
     public void clearChanged(@NotNull Object source) {
-        changed = false;
+        super.clearChanged(source);
         var instance = getInstance(source);
         if (instance == null) return;
         instance.clearChanged();

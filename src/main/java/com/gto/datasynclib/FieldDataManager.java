@@ -91,6 +91,7 @@ public class FieldDataManager {
     private final DataField<?>[] saveFields;
     @Getter
     private boolean changed;
+    private boolean sentToClient;
     private volatile boolean updating;
     private volatile boolean writing;
     /**
@@ -381,12 +382,11 @@ public class FieldDataManager {
             for (DataField<?> field : fields) {
                 var d = field.getDefinition();
                 var source = holder.getSource(d);
-                if (!field.mustDetect() && field.isChanged(source)) {
+                boolean detect = !autoDetectOnly || d.autoDetect(side);
+                if ((!detect || !field.mustDetect()) && field.isChanged(source)) {
                     hasChange = true;
-                } else {
-                    if ((!autoDetectOnly || d.autoDetect(side)) && field.detectChange(side, holder.getSource(d), autoDetectOnly)) {
-                        hasChange = true;
-                    }
+                } else if (detect && field.detectChange(side, source, autoDetectOnly)) {
+                    hasChange = true;
                 }
             }
             return changed = hasChange || changed;
@@ -409,14 +409,39 @@ public class FieldDataManager {
      *                 {@code @SyncToClient} fields, {@code CLIENT} the {@code @SyncToServer} ones)
      * @param buf      the buffer to write into
      * @param writeAll {@code true} to write every field of that set, {@code false} to write only the
-     *                 fields detected as changed (incremental sync); the dirty flags of the written
-     *                 fields are cleared afterwards
+     *                 fields detected as changed (incremental sync). After the first server sync a
+     *                 full snapshot may only reach a new watcher, so it cannot acknowledge a delta.
      */
     public void writeToNetworkBuffer(LogicalSide side, FriendlyByteBuf buf, boolean writeAll) {
+        writeToNetworkBuffer(side, buf, writeAll, false);
+    }
+
+    // Nested managers write to the same buffer, even if a child was replaced since the last broadcast.
+    private static final class FullSyncBuffer extends FriendlyByteBuf {
+        private final boolean preserve;
+
+        private FullSyncBuffer(FriendlyByteBuf buf, boolean preserve) {
+            super(buf);
+            this.preserve = preserve;
+        }
+    }
+
+    /** A broadcast reaches all current watchers and acknowledges even a full update. */
+    public void writeToNetworkBuffer(LogicalSide side, FriendlyByteBuf buf, boolean writeAll, boolean broadcast) {
         if (writing) return;
         writing = true;
         try {
             final var fields = side.isBoth() ? allFields : side.isServer() ? syncToClientFields : syncToServerFields;
+            boolean preserve = false;
+            if (writeAll && side == LogicalSide.SERVER) {
+                if (buf instanceof FullSyncBuffer full) {
+                    preserve = full.preserve;
+                } else {
+                    if (!broadcast) updateFieldDirtyFlags(side, true);
+                    preserve = sentToClient && !broadcast;
+                    buf = new FullSyncBuffer(buf, preserve);
+                }
+            }
             holder.writeCustomSyncData(buf, writeAll);
             for (int i = 0; i < fields.length; i++) {
                 var field = fields[i];
@@ -424,11 +449,12 @@ public class FieldDataManager {
                 var source = holder.getSource(d);
                 if (writeAll || field.isChanged(source)) {
                     buf.writeVarInt(i);
-                    field.writeToBuffer(side, source, buf, writeAll);
-                    field.clearChanged(source);
+                    field.writeToBuffer(side, source, buf, writeAll || !d.autoDetect(side));
+                    if (!preserve) field.clearChanged(source);
                 }
             }
-            changed = false; // Only clear after successful serialization
+            if (!preserve) changed = false;
+            if (side == LogicalSide.SERVER) sentToClient = true;
         } finally {
             writing = false;
         }
@@ -479,7 +505,7 @@ public class FieldDataManager {
      * value, a GUI field) — and it means the field lists have to match: a different list on the
      * receiving side reads the values into the wrong fields instead of failing.</p>
      *
-     * <p>Change tracking is not involved: the listed fields are written whether or not they are
+     * <p>The listed fields are written whether or not they are
      * flagged as changed, and no flag is cleared, so the incremental path can still send them to its
      * own audience. Nothing is written for a field whose value is absent (a null nested holder), on
      * either side, so the payload stays symmetric as long as both sides agree on which of the listed
@@ -501,12 +527,15 @@ public class FieldDataManager {
         if (writing) return;
         writing = true;
         try {
+            if (side == LogicalSide.SERVER) buf = new FullSyncBuffer(buf, true);
             for (var field : fields) {
                 var f = allFieldMap.get(field);
                 if (f == null) throw ReflectUtil.createFieldNotFoundException(field.key);
-                var source =  holder.getSource(field);
+                var source = holder.getSource(field);
+                if (side == LogicalSide.SERVER && field.autoDetect(side) && (f.mustDetect() || !f.isChanged(source))) {
+                    f.detectChange(side, source, true);
+                }
                 f.writeToBuffer(side, source, buf, true);
-                f.clearChanged(source);
             }
         } finally {
             writing = false;

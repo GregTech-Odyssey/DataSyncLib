@@ -86,7 +86,7 @@ public final class ChildManagerAccess<T> extends AbstractFieldAccess<T> {
 
     @Override
     public void clearChanged(@NotNull Object source) {
-        changed = false;
+        super.clearChanged(source);
         var holder = asHolder(getInstance(source));
         if (holder == null) return;
         holder.getFieldDataManager().clearChanged();
@@ -110,7 +110,7 @@ public final class ChildManagerAccess<T> extends AbstractFieldAccess<T> {
     protected void doWriteBuffer(@NotNull LogicalSide side, @NotNull T instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
         var holder = asHolder(instance);
         if (holder == null) return;
-        ByteBufUtil.writeBigPayload(data, buf -> holder.getFieldDataManager().writeToNetworkBuffer(side, buf, writeAll));
+        ByteBufUtil.writeBigPayload(data, buf -> holder.getFieldDataManager().writeToNetworkBuffer(side, buf, writeAll, true));
     }
 
     @Override

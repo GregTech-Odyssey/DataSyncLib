@@ -168,9 +168,9 @@ public class DataSyncNetwork {
             if (!tracked && autoDetectOnly) {
                 return;
             }
-            if (!holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) return;
+            if (!holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly) && !all) return;
             if (!tracked) return;
-            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
+            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all, true));
             if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
             level.getServer().execute(() ->
@@ -194,7 +194,7 @@ public class DataSyncNetwork {
         if (level == null || !level.isClientSide()) return;
         if (be instanceof IFieldDataHolder holder
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.CLIENT)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
+                && (holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly) || all)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
             if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
@@ -218,8 +218,8 @@ public class DataSyncNetwork {
         if (entity instanceof IFieldDataHolder holder
                 && entity.level() instanceof ServerLevel level
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
-            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
+                && (holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly) || all)) {
+            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all, true));
             if (data.length == 0) return;
             var packet = new EntitySyncPacket(entity.getId(), data);
             level.getServer().execute(() ->
@@ -242,7 +242,7 @@ public class DataSyncNetwork {
         if (!entity.level().isClientSide()) return;
         if (entity instanceof IFieldDataHolder holder
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.CLIENT)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
+                && (holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly) || all)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
             if (data.length == 0) return;
             var packet = new EntitySyncPacket(entity.getId(), data);
