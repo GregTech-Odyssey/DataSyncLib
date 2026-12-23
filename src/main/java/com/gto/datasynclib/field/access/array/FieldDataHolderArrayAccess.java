@@ -36,18 +36,11 @@ public final class FieldDataHolderArrayAccess extends AbstractFieldAccess<IField
         var hashCode = HashUtil.arrayIdentityHashCode(instance);
         if (hashCode != this.hashCode) {
             this.hashCode = hashCode;
-            for (var element : instance) {
-                if (element != null) {
-                    element.getFieldDataManager().updateFieldDirtyFlags(side, autoDetectOnly);
-                    element.getFieldDataManager().markAsChanged();
-                }
-            }
-            return true;
+            replaced = true;
         }
-        boolean hasChange = false;
+        boolean hasChange = replaced;
         for (var element : instance) {
             if (element != null && element.getFieldDataManager().updateFieldDirtyFlags(side, autoDetectOnly)) {
-                element.getFieldDataManager().markAsChanged();
                 hasChange = true;
             }
         }
@@ -57,11 +50,11 @@ public final class FieldDataHolderArrayAccess extends AbstractFieldAccess<IField
     @Override
     protected void doWriteBuffer(@NotNull LogicalSide side, IFieldDataHolder @NotNull [] instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
         for (var element : instance) {
-            if (element == null || !element.getFieldDataManager().isChanged()) {
+            if (element == null || !writeAll && !element.getFieldDataManager().isChanged()) {
                 data.writeBoolean(false);
             } else {
                 data.writeBoolean(true);
-                ByteBufUtil.writeBigPayload(data, buf -> element.getFieldDataManager().writeToNetworkBuffer(side, buf, writeAll));
+                ByteBufUtil.writeBigPayload(data, buf -> element.getFieldDataManager().writeToNetworkBuffer(side, buf, writeAll, true));
             }
         }
     }

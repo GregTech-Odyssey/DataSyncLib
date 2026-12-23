@@ -28,16 +28,11 @@ public final class SerializableArrayAccess extends AbstractFieldAccess<IDataSeri
     @Override
     protected boolean hasChange(@NotNull LogicalSide side, IDataSerializable @NotNull [] instance, boolean autoDetectOnly) {
         var hashCode = HashUtil.arrayIdentityHashCode(instance);
-        if (hashCode != this.hashCode) {
-            this.hashCode = hashCode;
-            for (var element : instance) {
-                if (element != null) element.markAsChanged();
-            }
-            return true;
-        }
-        boolean hasChange = false;
+        boolean replaced = hashCode != this.hashCode;
+        this.hashCode = hashCode;
+        boolean hasChange = replaced;
         for (var element : instance) {
-            if (element != null && element.detectChange()) {
+            if (element != null && (element.detectChange() || replaced)) {
                 element.markAsChanged();
                 hasChange = true;
             }
@@ -48,11 +43,22 @@ public final class SerializableArrayAccess extends AbstractFieldAccess<IDataSeri
     @Override
     protected void doWriteBuffer(@NotNull LogicalSide side, IDataSerializable @NotNull [] instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
         for (var element : instance) {
-            if (element == null || !element.isChanged()) {
+            if (element == null || !writeAll && !element.isChanged()) {
                 data.writeBoolean(false);
             } else {
                 data.writeBoolean(true);
                 element.writeBuffer(side, data);
+            }
+        }
+    }
+
+    @Override
+    public void clearChanged(@NotNull Object source) {
+        super.clearChanged(source);
+        var elements = getInstance(source);
+        if (elements != null) {
+            for (var element : elements) {
+                if (element != null) element.clearChanged();
             }
         }
     }

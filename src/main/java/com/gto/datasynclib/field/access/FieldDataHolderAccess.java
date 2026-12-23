@@ -34,7 +34,7 @@ public final class FieldDataHolderAccess extends AbstractFieldAccess<IFieldDataH
 
     @Override
     public void clearChanged(@NotNull Object source) {
-        changed = false;
+        super.clearChanged(source);
         var instance = getInstance(source);
         if (instance == null) return;
         instance.getFieldDataManager().clearChanged();
@@ -54,7 +54,7 @@ public final class FieldDataHolderAccess extends AbstractFieldAccess<IFieldDataH
 
     @Override
     protected void doWriteBuffer(@NotNull LogicalSide side, @NotNull IFieldDataHolder instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
-        ByteBufUtil.writeBigPayload(data, buf -> instance.getFieldDataManager().writeToNetworkBuffer(side, buf, writeAll));
+        ByteBufUtil.writeBigPayload(data, buf -> instance.getFieldDataManager().writeToNetworkBuffer(side, buf, writeAll, true));
     }
 
     @Override

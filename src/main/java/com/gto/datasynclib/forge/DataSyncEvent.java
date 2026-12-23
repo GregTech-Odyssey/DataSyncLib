@@ -1,7 +1,14 @@
 package com.gto.datasynclib.forge;
 
+import com.gto.datasynclib.network.TrackedChunkIndex;
 import com.gto.datasynclib.util.AsyncExecutor;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.ChunkEvent;
+import net.minecraftforge.event.level.ChunkWatchEvent;
+import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.event.server.ServerAboutToStartEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
@@ -37,7 +44,38 @@ public final class DataSyncEvent {
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ServerAboutToStartEvent.class,
                 (ServerAboutToStartEvent event) -> SERVER_ASYNC_TICK_EXECUTOR.activate());
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ServerStoppedEvent.class,
-                (ServerStoppedEvent event) -> SERVER_ASYNC_TICK_EXECUTOR.cancel());
+                (ServerStoppedEvent event) -> {
+                    SERVER_ASYNC_TICK_EXECUTOR.cancel();
+                    TrackedChunkIndex.clearAll();
+                });
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ChunkWatchEvent.Watch.class,
+                (ChunkWatchEvent.Watch event) -> TrackedChunkIndex.onChunkWatch(event.getLevel(), event.getPos(), event.getPlayer().getUUID()));
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ChunkWatchEvent.UnWatch.class,
+                (ChunkWatchEvent.UnWatch event) -> TrackedChunkIndex.onChunkUnwatch(event.getLevel(), event.getPos(), event.getPlayer().getUUID()));
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, PlayerEvent.PlayerLoggedOutEvent.class,
+                (PlayerEvent.PlayerLoggedOutEvent event) -> {
+                    if (event.getEntity() instanceof ServerPlayer player) {
+                        TrackedChunkIndex.onPlayerRemoved(player.getUUID());
+                    }
+                });
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, PlayerEvent.PlayerChangedDimensionEvent.class,
+                (PlayerEvent.PlayerChangedDimensionEvent event) -> {
+                    if (event.getEntity() instanceof ServerPlayer player) {
+                        TrackedChunkIndex.onPlayerChangedDimension(event.getFrom(), player.getUUID());
+                    }
+                });
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ChunkEvent.Unload.class,
+                (ChunkEvent.Unload event) -> {
+                    if (event.getLevel() instanceof ServerLevel serverLevel) {
+                        TrackedChunkIndex.onChunkUnload(serverLevel, event.getChunk().getPos());
+                    }
+                });
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, LevelEvent.Unload.class,
+                (LevelEvent.Unload event) -> {
+                    if (event.getLevel() instanceof ServerLevel serverLevel) {
+                        TrackedChunkIndex.onLevelUnload(serverLevel);
+                    }
+                });
         if (FMLLoader.getDist().isClient()) {
             ClientHooks.init();
         }
