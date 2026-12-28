@@ -458,11 +458,6 @@ class TestBlockEntity extends FieldDataHolderBlockEntity {
     }
 
     /**
-     * Runs the in-dev test suites exactly once per JVM.
-     */
-    static volatile boolean selfTestsRun = false;
-
-    /**
      * Server-side tick: the pattern to copy is <em>change the fields, then ask the framework to sync</em>.
      *
      * <pre>{@code
@@ -478,13 +473,6 @@ class TestBlockEntity extends FieldDataHolderBlockEntity {
      */
     protected void serverTick(ServerLevel level) {
         updateTick();
-        if (!selfTestsRun) {
-            selfTestsRun = true;
-            DataSyncSelfTests.runAll();
-            TestBlockEntityTests.runAll();
-            JsonValueOpsTests.runAll();
-            NbtValueOpsTests.runAll();
-        }
         if (level.getGameTime() % 20 == 0) {
             isDirty = true;
             ++b.a;
@@ -503,8 +491,6 @@ class TestBlockEntity extends FieldDataHolderBlockEntity {
     protected void clientTick() {
         if (level.getGameTime() % 20 == 0) {
             getFieldDataManager().markFieldsForSync("objectHolder");
-            DataSyncLib.LOGGER.info("tagData: {}", tagData);
-            DataSyncLib.LOGGER.info("a.a: {}", a.a);
         }
     }
 

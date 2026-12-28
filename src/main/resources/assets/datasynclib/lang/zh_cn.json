@@ -1,0 +1,9 @@
+{
+  "block.datasynclib.sync_counter": "同步实验台 · 计数器",
+  "block.datasynclib.sync_matrix": "同步实验台 · 数组",
+  "block.datasynclib.sync_archive": "同步实验台 · 存档",
+  "block.datasynclib.test_block": "旧版测试方块",
+  "entity.datasynclib.lab_counter": "计数探针",
+  "entity.datasynclib.lab_rotor": "旋转探针",
+  "entity.datasynclib.test_entity": "旧版测试实体"
+}

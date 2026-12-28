@@ -95,6 +95,15 @@ public interface IFieldDataHolder {
     }
 
     /**
+     * Requests persistence of this holder. Override at the owning root, or let a child
+     * forward the request. The distinct name keeps this interface independent of vanilla mappings.
+     */
+    default void markSaveDirty() {
+        var parent = getParentHolder();
+        if (parent != null) parent.markSaveDirty();
+    }
+
+    /**
      * Marks the specified fields for synchronization.
      * This is a convenience method that delegates to the underlying {@link FieldDataManager}.
      *

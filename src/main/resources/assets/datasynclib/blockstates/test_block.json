@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "datasynclib:block/test_block"
+    }
+  }
+}

@@ -2,6 +2,8 @@ package com.gto.datasynclib.util;
 
 import com.gto.datasynclib.DataSyncLib;
 
+import java.util.ArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -198,6 +200,20 @@ public final class AsyncExecutor {
     }
 
     private void run() {
+        if (!(Thread.currentThread() instanceof ExecutorThread worker)) {
+            runTasks();
+            return;
+        }
+        worker.batching = true;
+        try {
+            runTasks();
+        } finally {
+            worker.batch = null;
+            worker.batching = false;
+        }
+    }
+
+    private void runTasks() {
         if (cancelled) {
             dropTasks();
             synchronized (lock) {
@@ -323,8 +339,69 @@ public final class AsyncExecutor {
         }
     }
 
-    public static final class ExecutorThread extends Thread {
+    /**
+     * On our own worker, consecutive sends to one main thread may share a queued task.
+     * The first send schedules immediately. Calls outside the worker retain the target's
+     * normal execution semantics, including inline execution on the main thread.
+     */
+    public static void submitSend(Executor target, Runnable send) {
+        if (!(Thread.currentThread() instanceof ExecutorThread worker) || !worker.batching) {
+            target.execute(send);
+            return;
+        }
+        var batch = worker.batch;
+        if (batch != null && batch.target == target && batch.append(send)) return;
+        worker.batch = null;
+        var next = new SendBatch(target, send);
+        target.execute(next);
+        worker.batch = next;
+    }
 
+    private static final class SendBatch implements Runnable {
+        private static final int LIMIT = 256;
+        private final Executor target;
+        private final Runnable first;
+        private ArrayList<Runnable> rest;
+        private boolean started;
+
+        SendBatch(Executor target, Runnable first) {
+            this.target = target;
+            this.first = first;
+        }
+
+        synchronized boolean append(Runnable send) {
+            if (started) return false;
+            if (rest == null) rest = new ArrayList<>(8);
+            if (rest.size() >= LIMIT - 1) return false;
+            rest.add(send);
+            return true;
+        }
+
+        @Override
+        public void run() {
+            // Freeze the batch before running any user code, without holding the lock over I/O.
+            synchronized (this) {
+                started = true;
+            }
+            dispatch(first);
+            if (rest != null) {
+                for (int i = 0; i < rest.size(); i++) dispatch(rest.get(i));
+            }
+        }
+
+        private static void dispatch(Runnable send) {
+            try {
+                send.run();
+            } catch (RuntimeException e) {
+                DataSyncLib.LOGGER.error("Network send failed", e);
+            }
+        }
+    }
+
+    public static final class ExecutorThread extends Thread {
+        // Worker-confined, released at the end of each scheduler pass.
+        private boolean batching;
+        private SendBatch batch;
 
         public ExecutorThread(Runnable runnable) {
             super(runnable);

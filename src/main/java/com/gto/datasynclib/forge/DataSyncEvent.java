@@ -1,6 +1,8 @@
 package com.gto.datasynclib.forge;
 
+import com.gto.datasynclib.network.DataSyncNetwork;
 import com.gto.datasynclib.util.AsyncExecutor;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.server.ServerAboutToStartEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
@@ -38,6 +40,8 @@ public final class DataSyncEvent {
                 (ServerAboutToStartEvent event) -> SERVER_ASYNC_TICK_EXECUTOR.activate());
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ServerStoppedEvent.class,
                 (ServerStoppedEvent event) -> SERVER_ASYNC_TICK_EXECUTOR.cancel());
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, TickEvent.PlayerTickEvent.class,
+                DataSyncNetwork::tickMenu);
         if (FMLLoader.getDist().isClient()) {
             ClientHooks.init();
         }

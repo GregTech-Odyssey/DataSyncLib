@@ -57,7 +57,7 @@ public final class FieldDataHolderArrayAccess extends AbstractFieldAccess<IField
     @Override
     protected void doWriteBuffer(@NotNull LogicalSide side, IFieldDataHolder @NotNull [] instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
         for (var element : instance) {
-            if (element == null || !element.getFieldDataManager().isChanged()) {
+            if (element == null || (!writeAll && !element.getFieldDataManager().isChanged())) {
                 data.writeBoolean(false);
             } else {
                 data.writeBoolean(true);

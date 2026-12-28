@@ -1,67 +1,37 @@
 package com.gto.datasynclib.field.access.array;
 
 import com.gto.datasynclib.DataFieldDefinition;
-import com.gto.datasynclib.LogicalSide;
 import com.gto.datasynclib.datastream.codec.ValueOps;
-import com.gto.datasynclib.field.access.AbstractFieldAccess;
 import net.minecraft.network.FriendlyByteBuf;
-import org.apache.commons.lang3.ArrayUtils;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Arrays;
 
-/**
- * Synchronizes a {@code byte[]} primitive array with <strong>in-place</strong> mutation.
- *
- * <h3>Change detection:</h3>
- * <p>Uses {@link Arrays#hashCode(byte[])} for fast content-based change detection; the array
- * reference is expected to be fixed (a {@code final} field), so only content changes are
- * tracked.</p>
- *
- * <h3>Network format:</h3>
- * <p>Individual {@code byte} elements, one per array slot ({@code writeByte}/{@code readByte}).
- * The array length is NOT transmitted — both sides must agree on the length (typically
- * fixed-size arrays). Each element is written/read in order, overwriting the existing array
- * contents in-place.</p>
- *
- * <h3>Persistence format:</h3>
- * <p>Writes as {@link ByteArrayData}. Skips writing if the array matches the configured
- * default value. On read, copies up to {@code min(dataLength, arrayLength)} elements, so
- * length mismatches from data migration are handled safely.</p>
- */
-public final class ByteArrayAccess extends AbstractFieldAccess<byte[]> {
-
-    /**
-     * Last seen contents, compared with {@link Arrays#equals(byte[], byte[])}.
-     */
-    private byte[] snapshot = ArrayUtils.EMPTY_BYTE_ARRAY;
+/** In-place primitive array synchronization with native array persistence. */
+public final class ByteArrayAccess extends PrimitiveArrayAccess<byte[]> {
 
     public ByteArrayAccess(DataFieldDefinition<byte[]> definition) {
-        super(definition);
+        super(definition, 1);
     }
 
     @Override
-    protected boolean hasChange(@NotNull LogicalSide side, byte @NotNull [] instance, boolean autoDetectOnly) {
-        if (!Arrays.equals(snapshot, instance)) {
-            snapshot = instance.clone();
-            return true;
-        }
-        return false;
+    protected boolean equal(byte[] a, byte[] b) {
+        return Arrays.equals(a, b);
     }
 
     @Override
-    protected void doWriteBuffer(@NotNull LogicalSide side, byte @NotNull [] instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
-        for (var element : instance) {
-            data.writeByte(element);
-        }
+    protected boolean differs(byte[] a, byte[] b, int i) {
+        return a[i] != b[i];
     }
 
     @Override
-    protected void doReadBuffer(@NotNull LogicalSide side, byte @NotNull [] instance, @NotNull FriendlyByteBuf data) {
-        var length = instance.length;
-        for (int i = 0; i < length; i++) {
-            instance[i] = data.readByte();
-        }
+    protected void writeElement(FriendlyByteBuf data, byte[] value, int i) {
+        data.writeByte(value[i]);
+    }
+
+    @Override
+    protected void readElement(FriendlyByteBuf data, byte[] value, int i) {
+        value[i] = data.readByte();
     }
 
     @Override

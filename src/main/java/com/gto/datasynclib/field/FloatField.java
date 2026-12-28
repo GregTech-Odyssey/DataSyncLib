@@ -29,6 +29,11 @@ public final class FloatField extends AbstractField<Float> {
     }
 
     @Override
+    public void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        data.writeFloat(definition.getFloat(source));
+    }
+
+    @Override
     public void writeToBuffer(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data, boolean writeAll) {
         var value = definition.getFloat(source);
         lastValue = value;

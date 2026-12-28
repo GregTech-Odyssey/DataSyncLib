@@ -4,10 +4,14 @@ import com.gto.datasynclib.DataSyncLib;
 import com.gto.datasynclib.IFieldDataHolder;
 import com.gto.datasynclib.LogicalSide;
 import com.gto.datasynclib.annotations.RemoteCall;
+import com.gto.datasynclib.menu.FieldDataHolderMenu;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.event.TickEvent;
 import com.gto.datasynclib.remote.RemoteBlockEntityPacket;
 import com.gto.datasynclib.remote.RemoteEntityPacket;
 import com.gto.datasynclib.remote.RemoteInvoker;
 import com.gto.datasynclib.remote.RemoteNetwork;
+import com.gto.datasynclib.util.AsyncExecutor;
 import com.gto.datasynclib.util.ByteBufUtil;
 import lombok.experimental.UtilityClass;
 import net.minecraft.client.Minecraft;
@@ -30,12 +34,13 @@ import java.util.function.Supplier;
  * Central network channel for DataSyncLib synchronization.
  *
  * <p>The channel is {@code datasynclib:sync} and is guarded by {@link #PROTOCOL_VERSION}:
- * client and server must agree on it or Forge refuses the connection. Two messages are
+ * client and server must agree on it or Forge refuses the connection. Three messages are
  * registered, and each one is used for <strong>both</strong> directions because the wire
  * format is identical:</p>
  * <ul>
  *   <li>index 0 — {@link BlockEntitySyncPacket}: block position + serialized field payload</li>
  *   <li>index 1 — {@link EntitySyncPacket}: entity network id + serialized field payload</li>
+ *   <li>index 2 — {@link MenuSyncPacket}: active container ID, session and field payload</li>
  * </ul>
  *
  * <p>Direction is resolved at receive time from
@@ -59,7 +64,7 @@ import java.util.function.Supplier;
 @UtilityClass
 public class DataSyncNetwork {
 
-    private final String PROTOCOL_VERSION = "2";
+    private final String PROTOCOL_VERSION = "6";
     public final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             ResourceLocation.fromNamespaceAndPath(DataSyncLib.MOD_ID, "sync"),
             () -> PROTOCOL_VERSION,
@@ -90,6 +95,40 @@ public class DataSyncNetwork {
                 EntitySyncPacket::encode,
                 EntitySyncPacket::decode,
                 DataSyncNetwork::handleEntity);
+        CHANNEL.registerMessage(2, MenuSyncPacket.class, MenuSyncPacket::encode, MenuSyncPacket::decode,
+                DataSyncNetwork::handleMenu);
+    }
+
+    public void tickMenu(TickEvent.PlayerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !(event.player.containerMenu instanceof FieldDataHolderMenu menu)) return;
+        if (event.player instanceof ServerPlayer player) {
+            if (!menu.stillValid(player)) return;
+            var packet = menu.collectMenuSync(LogicalSide.SERVER);
+            if (packet != null) CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), packet);
+        } else if (event.side.isClient() && event.player.isLocalPlayer()) {
+            var packet = menu.collectMenuSync(LogicalSide.CLIENT);
+            if (packet != null) CHANNEL.sendToServer(packet);
+        }
+    }
+
+    private void handleMenu(MenuSyncPacket packet, Supplier<NetworkEvent.Context> ctx) {
+        var context = ctx.get();
+        if (context.getDirection().getOriginationSide().isClient()) {
+            context.enqueueWork(() -> {
+                var sender = context.getSender();
+                if (sender != null && sender.containerMenu instanceof FieldDataHolderMenu menu && menu.stillValid(sender)) {
+                    menu.applyMenuSync(LogicalSide.SERVER, packet);
+                }
+            });
+        } else {
+            context.enqueueWork(() -> {
+                var player = Minecraft.getInstance().player;
+                if (player != null && player.containerMenu instanceof FieldDataHolderMenu menu) {
+                    menu.applyMenuSync(LogicalSide.CLIENT, packet);
+                }
+            });
+        }
+        context.setPacketHandled(true);
     }
 
     // ==================== Block Entity Handlers ====================
@@ -167,7 +206,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
-            level.getServer().execute(() ->
+            AsyncExecutor.submitSend(level.getServer(), () ->
                     CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with(() -> level.getChunkAt(be.getBlockPos())), packet));
         }
     }
@@ -191,7 +230,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
-            Minecraft.getInstance().execute(() -> CHANNEL.sendToServer(packet));
+            AsyncExecutor.submitSend(Minecraft.getInstance(), () -> CHANNEL.sendToServer(packet));
         }
     }
 
@@ -214,7 +253,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
             var packet = new EntitySyncPacket(entity.getId(), data);
-            level.getServer().execute(() ->
+            AsyncExecutor.submitSend(level.getServer(), () ->
                     CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), packet));
         }
     }
@@ -237,7 +276,7 @@ public class DataSyncNetwork {
                 && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
             var packet = new EntitySyncPacket(entity.getId(), data);
-            Minecraft.getInstance().execute(() -> CHANNEL.sendToServer(packet));
+            AsyncExecutor.submitSend(Minecraft.getInstance(), () -> CHANNEL.sendToServer(packet));
         }
     }
 
@@ -354,7 +393,7 @@ public class DataSyncNetwork {
         var level = blockEntity.getLevel();
         if (level == null || !level.isClientSide()) return;
         var packet = new RemoteBlockEntityPacket(blockEntity.getBlockPos(), payload);
-        Minecraft.getInstance().execute(() -> CHANNEL.sendToServer(packet));
+        AsyncExecutor.submitSend(Minecraft.getInstance(), () -> CHANNEL.sendToServer(packet));
     }
 
     /**
@@ -384,7 +423,7 @@ public class DataSyncNetwork {
         if (!(blockEntity.getLevel() instanceof ServerLevel level)) return;
         var pos = blockEntity.getBlockPos();
         var packet = new RemoteBlockEntityPacket(pos, payload);
-        level.getServer().execute(() ->
+        AsyncExecutor.submitSend(level.getServer(), () ->
                 CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with(() -> level.getChunkAt(pos)), packet));
     }
 
@@ -416,7 +455,7 @@ public class DataSyncNetwork {
         var level = entity.level();
         if (level == null || !level.isClientSide()) return;
         var packet = new RemoteEntityPacket(entity.getId(), payload);
-        Minecraft.getInstance().execute(() -> CHANNEL.sendToServer(packet));
+        AsyncExecutor.submitSend(Minecraft.getInstance(), () -> CHANNEL.sendToServer(packet));
     }
 
     /**
@@ -445,7 +484,7 @@ public class DataSyncNetwork {
     public void sendEntityToClients(@NotNull Entity entity, byte[] payload) {
         if (!(entity.level() instanceof ServerLevel level)) return;
         var packet = new RemoteEntityPacket(entity.getId(), payload);
-        level.getServer().execute(() ->
+        AsyncExecutor.submitSend(level.getServer(), () ->
                 CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), packet));
     }
 }

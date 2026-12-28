@@ -48,7 +48,7 @@ public final class SerializableArrayAccess extends AbstractFieldAccess<IDataSeri
     @Override
     protected void doWriteBuffer(@NotNull LogicalSide side, IDataSerializable @NotNull [] instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
         for (var element : instance) {
-            if (element == null || !element.isChanged()) {
+            if (element == null || (!writeAll && !element.isChanged())) {
                 data.writeBoolean(false);
             } else {
                 data.writeBoolean(true);

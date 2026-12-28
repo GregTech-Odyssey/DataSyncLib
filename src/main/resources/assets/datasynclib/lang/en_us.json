@@ -1,0 +1,9 @@
+{
+  "block.datasynclib.sync_counter": "Sync Counter",
+  "block.datasynclib.sync_matrix": "Sync Matrix",
+  "block.datasynclib.sync_archive": "Save Archive",
+  "block.datasynclib.test_block": "Legacy Test Block",
+  "entity.datasynclib.lab_counter": "Counter Probe",
+  "entity.datasynclib.lab_rotor": "Rotor Probe",
+  "entity.datasynclib.test_entity": "Legacy Test Entity"
+}

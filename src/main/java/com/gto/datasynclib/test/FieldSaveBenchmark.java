@@ -131,6 +131,7 @@ public final class FieldSaveBenchmark {
         var writeToValue = measure(rounds, seconds, () -> manager.writeToValue(ops));
         var toBytes = measure(rounds, seconds, () -> ops.toBytes(value));
         var save = measure(rounds, seconds, () -> ops.toBytes(manager.writeToValue(ops)));
+        var direct = measure(rounds, seconds, () -> manager.writeSaveBytes(ops));
         var reference = measure(rounds, seconds, () -> defaultToBytes(ops, value));
 
         log("");
@@ -138,6 +139,7 @@ public final class FieldSaveBenchmark {
         log(fixed("writeToValue", writeToValue));
         log(fixed("toBytes", toBytes));
         log(fixed("save", save));
+        log(fixed("writeSaveBytes", direct));
         log("");
         log(fixed("defaultToBytes", reference));
         log(String.format(Locale.ROOT, "toBytes is %.2fx faster than the pooled-direct reference (minimum)",

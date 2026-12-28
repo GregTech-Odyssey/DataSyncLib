@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `FieldDataHolderEntity` now provides Forge's entity spawn packet and a framed initial `@SyncToClient` snapshot, preserved independently of the existing delta baseline. Subclasses may call `super` and append their own spawn payload.
+- `FieldDataHolderMenu` synchronizes annotated fields for the current viewer on player ticks, with an initial server frame followed by directional updates. Use one menu instance per viewer.
+- Call `markSaveDirty()` after changing persistent state. Save-only fields do not register polling tasks.
+- Upgrade both peers together. The `datasynclib:sync` channel now requires protocol **6**. Changed lists (including FastUtil primitive lists), sets and maps send their full contents, so list lengths need not agree before receipt. Server-to-client-only access-mode primitive arrays can still send changed indices after a full baseline. Fixed arrays require equal lengths. The same change applies to custom packets carrying manager buffers.
+- Entity and block entity saves reuse encoded UTF-8 keys and avoid building a map for annotated fields. Existing `field_save` values remain readable. Map entry order can change.
+- Observer snapshots and targeted field writes preserve pending broadcasts. Async sends share bounded main-thread tasks without combining packets.
+
 ## 26.11.4 (2026-11-22)
 
 - **Save-path throughput**: `ValueOps.toBytes` writes through a fresh unpooled **heap** buffer, sized

@@ -54,8 +54,7 @@ import java.util.ArrayList;
  * <ul>
  *   <li>Call {@link com.gto.datasynclib.network.DataSyncNetwork#syncBlockEntityToClient
  *       DataSyncNetwork.syncBlockEntityToClient()} in your tick method to push updates</li>
- *   <li>Call {@link net.minecraft.world.level.block.entity.BlockEntity#setChanged()
- *       setChanged()} to mark the chunk for saving when fields change</li>
+ *   <li>Call {@link #markSaveDirty()} after changing persistent state.</li>
  * </ul>
  *
  * <h3>Data version ({@link #dataVersion()}):</h3>
@@ -100,6 +99,23 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
      */
     private TaskSubscription syncTask;
 
+    // Existing subclasses may use autoSync/needSync as a periodic hook, or supply a
+    // different manager. Only skip registrations for the unmodified default path.
+    private static final ClassValue<Boolean> CUSTOM_SYNC = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            for (var c = type; c != FieldDataHolderBlockEntity.class; c = c.getSuperclass()) {
+                for (var method : c.getDeclaredMethods()) {
+                    if (method.getParameterCount() != 0) continue;
+                    switch (method.getName()) {
+                        case "autoSync", "getFieldDataManager" -> { return true; }
+                    }
+                }
+            }
+            return false;
+        }
+    };
+
     protected final LazyFieldDataManager fieldDataManager = new LazyFieldDataManager(this);
 
     public FieldDataHolderBlockEntity(BlockEntityType<?> type, BlockPos worldPosition, BlockState blockState) {
@@ -112,6 +128,17 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
         return fieldDataManager.get();
     }
 
+
+    @Override
+    public void markSaveDirty() {
+        if (level instanceof ServerLevel serverLevel && !isRemoved()) {
+            var server = serverLevel.getServer();
+            if (server.isSameThread()) setChanged();
+            else server.execute(() -> {
+                if (level == serverLevel && !isRemoved()) setChanged();
+            });
+        }
+    }
 
     @Override
     public void setRemoved() {
@@ -143,6 +170,11 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
         this.remove = false;
         super.clearRemoved();
         if (level == null) return;
+        var side = level.isClientSide() ? LogicalSide.CLIENT : LogicalSide.SERVER;
+        if (!CUSTOM_SYNC.get(getClass()) && !FieldDefinitionStorage.get(getClass()).hasSyncFields(side)) {
+            unsubscribeSyncTask();
+            return;
+        }
         periodID = level.random.nextInt(40);
         var executor = level instanceof ServerLevel
                 ? DataSyncEvent.SERVER_ASYNC_TICK_EXECUTOR
@@ -194,8 +226,8 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
      * sync packet.</p>
      *
      * <p>The data is encoded via
-     * {@link FieldDataManager#writeToNetworkBuffer(LogicalSide, FriendlyByteBuf, boolean)}
-     * with {@code writeAll = true} (full sync) into a temporary buffer, then stored as a
+     * {@link FieldDataManager#writeNetworkSnapshot(LogicalSide, FriendlyByteBuf)}
+     * without advancing the broadcast baseline, then stored as a
      * {@code byte[]} because NBT has no buffer type.</p>
      *
      * @return the compound tag containing vanilla data plus {@code "field_sync"} byte array
@@ -204,7 +236,7 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
     public @NotNull CompoundTag getUpdateTag() {
         var tag = super.getUpdateTag();
         if (getFieldDataManager().hasSyncFields(LogicalSide.SERVER)) {
-            tag.putByteArray("field_sync", ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, true)));
+            tag.putByteArray("field_sync", ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> getFieldDataManager().writeNetworkSnapshot(LogicalSide.SERVER, buf)));
         }
         return tag;
     }
@@ -258,7 +290,7 @@ public class FieldDataHolderBlockEntity extends BlockEntity implements IFieldDat
         // the writer carries the version it is writing, the same one the tag records and the reader hands
         // back, so a codec that shapes its output by version writes what it stamps
         var ops = JavaValueOps.create(version);
-        tag.putByteArray("field_save", ops.toBytes(getFieldDataManager().writeToValue(ops)));
+        tag.putByteArray("field_save", getFieldDataManager().writeSaveBytes(ops));
     }
 
     /**

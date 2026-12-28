@@ -754,6 +754,10 @@ public final class TestBlockEntityTests {
         expect("netIncremental.manualNotAutoDetected",
                 syncBytes(manual.getFieldDataManager(), LogicalSide.SERVER, false).length, 0);
         manual.getFieldDataManager().markFieldsForSync("manual");
+        // Loading the chunk for another player must not consume a manual mark.
+        TestBlockEntity joining = newEntity();
+        joining.load(manual.getUpdateTag());
+        expect("netIncremental.joiningManualValue", manual.manual, joining.manual);
         byte[] marked = syncBytes(manual.getFieldDataManager(), LogicalSide.SERVER, false);
         expect("netIncremental.manualAfterMark", marked.length > 0, true);
         TestBlockEntity manualClient = newEntity();
@@ -1622,6 +1626,7 @@ public final class TestBlockEntityTests {
             DataSyncLib.LOGGER.info(LOG + "ALL " + checks + " CHECKS PASSED");
         } else {
             DataSyncLib.LOGGER.error(LOG + failures.size() + " FAILURE(S) out of " + checks + ": " + failures);
+            throw new AssertionError(failures);
         }
     }
 }
