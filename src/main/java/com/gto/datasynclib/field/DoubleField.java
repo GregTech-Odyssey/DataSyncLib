@@ -29,6 +29,11 @@ public final class DoubleField extends AbstractField<Double> {
     }
 
     @Override
+    public void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        data.writeDouble(definition.getDouble(source));
+    }
+
+    @Override
     public void writeToBuffer(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data, boolean writeAll) {
         var value = definition.getDouble(source);
         lastValue = value;

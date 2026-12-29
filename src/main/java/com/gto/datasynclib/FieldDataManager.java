@@ -11,9 +11,10 @@ import com.gto.datasynclib.remote.RemoteRouting;
 import com.gto.datasynclib.util.ByteBufUtil;
 import com.gto.datasynclib.util.FieldDataCodec;
 import com.gto.datasynclib.util.ReflectUtil;
+import com.gto.datasynclib.util.VarInts;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import lombok.Getter;
 import net.minecraft.network.FriendlyByteBuf;
 import org.apache.commons.lang3.ArrayUtils;
@@ -25,6 +26,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -84,7 +86,7 @@ public class FieldDataManager {
 
     public final IFieldDataHolder holder;
     public final FieldDefinitionStorage storage;
-    private final Reference2ReferenceOpenHashMap<DataFieldDefinition<?>, DataField<?>> allFieldMap;
+    private static final DataField<?>[] NO_FIELDS = new DataField<?>[0];
     private final DataField<?>[] allFields;
     private final DataField<?>[] syncToClientFields;
     private final DataField<?>[] syncToServerFields;
@@ -94,6 +96,10 @@ public class FieldDataManager {
     private boolean sentToClient;
     private volatile boolean updating;
     private volatile boolean writing;
+    // Candidates are a hint for one direction only. The field's dirty flag stays authoritative.
+    private long candidates;
+    private static final byte INVALID = 0, TO_CLIENT = 1, TO_SERVER = 2;
+    private volatile byte candidateDirection;
     /**
      * Lazily resolved {@code @RemoteCall} table of this manager's holder, see
      * {@link #getRemoteMethods()}. The scan itself is cached per class by
@@ -116,29 +122,31 @@ public class FieldDataManager {
         this.holder = holder;
         this.storage = FieldDefinitionStorage.get(holderClass);
         var length = storage.allDefinitions.length;
-        this.allFieldMap = new Reference2ReferenceOpenHashMap<>(length);
-        this.allFields = new DataField[length];
+        allFields = length == 0 ? NO_FIELDS : new DataField<?>[length];
         for (int i = 0; i < length; i++) {
             var definition = storage.allDefinitions[i];
-            var field = definition.factory.create(definition);
-            allFields[i] = field;
-            allFieldMap.put(definition, field);
+            allFields[i] = definition.factory.create(definition);
         }
-        length = storage.syncToClientDefinitions.length;
-        syncToClientFields = new DataField[length];
-        for (int i = 0; i < length; i++) {
-            syncToClientFields[i] = allFieldMap.get(storage.syncToClientDefinitions[i]);
+        syncToClientFields = selectFields(storage.syncToClientDefinitions);
+        syncToServerFields = selectFields(storage.syncToServerDefinitions);
+        saveFields = selectFields(storage.saveDefinitions);
+    }
+
+    // Each group is an order-preserving subset, so a full-length group is allFields itself.
+    private DataField<?>[] selectFields(DataFieldDefinition<?>[] definitions) {
+        if (definitions.length == 0) return NO_FIELDS;
+        if (definitions.length == allFields.length) return allFields;
+        var fields = new DataField<?>[definitions.length];
+        for (int i = 0; i < fields.length; i++) {
+            fields[i] = allFields[storage.indexOf(definitions[i])];
         }
-        length = storage.syncToServerDefinitions.length;
-        syncToServerFields = new DataField[length];
-        for (int i = 0; i < length; i++) {
-            syncToServerFields[i] = allFieldMap.get(storage.syncToServerDefinitions[i]);
-        }
-        length = storage.saveDefinitions.length;
-        saveFields = new DataField[length];
-        for (int i = 0; i < length; i++) {
-            saveFields[i] = allFieldMap.get(storage.saveDefinitions[i]);
-        }
+        return fields;
+    }
+
+    @Nullable
+    private DataField<?> fieldFor(DataFieldDefinition<?> definition) {
+        int index = storage.indexOf(definition);
+        return index < 0 ? null : allFields[index];
     }
 
     public DataFieldDefinition<?> getFieldDefinition(Object fieldObject) {
@@ -322,9 +330,10 @@ public class FieldDataManager {
      */
     public void markFieldsForSync(@NotNull DataFieldDefinition<?>... fields) {
         for (var field : fields) {
-            var f = allFieldMap.get(field);
+            var f = fieldFor(field);
             if (f != null) {
                 f.markAsChanged(holder.getSource(field));
+                candidateDirection = INVALID;
             } else {
                 throw ReflectUtil.createFieldNotFoundException(field.field.getName());
             }
@@ -340,9 +349,10 @@ public class FieldDataManager {
         for (var field : fields) {
             var d = storage.definitionMap.get(field);
             if (d != null) {
-                var f = allFieldMap.get(d);
+                var f = fieldFor(d);
                 if (f != null) {
                     f.markAsChanged(holder.getSource(d));
+                    candidateDirection = INVALID;
                 } else {
                     throw ReflectUtil.createFieldNotFoundException(field);
                 }
@@ -353,7 +363,9 @@ public class FieldDataManager {
     }
 
     public void clearAllChangeMarks() {
-        allFieldMap.values().forEach(f -> f.clearChanged(holder.getSource(f.getDefinition())));
+        for (var field : allFields) {
+            field.clearChanged(holder.getSource(field.getDefinition()));
+        }
     }
 
     public void markAsChanged() {
@@ -378,20 +390,92 @@ public class FieldDataManager {
         updating = true;
         try {
             final var fields = side.isServer() ? syncToClientFields : syncToServerFields;
+            var plan = side.isServer() ? storage.toClientPlan : storage.toServerPlan;
             boolean hasChange = false;
-            for (DataField<?> field : fields) {
-                var d = field.getDefinition();
-                var source = holder.getSource(d);
-                boolean detect = !autoDetectOnly || d.autoDetect(side);
-                if ((!detect || !field.mustDetect()) && field.isChanged(source)) {
-                    hasChange = true;
-                } else if (detect && field.detectChange(side, source, autoDetectOnly)) {
-                    hasChange = true;
+            if (plan == null) {
+                if (candidateDirection != INVALID) candidateDirection = INVALID;
+                for (var field : fields) {
+                    if (detect(field, side, autoDetectOnly)) hasChange = true;
                 }
+            } else {
+                // Re-scan once after a manual mark or direction switch. During callbacks a
+                // new mark invalidates the plan again; do not overwrite that invalidation.
+                long all = -1L >>> (Long.SIZE - fields.length);
+                byte direction = side.isServer() ? TO_CLIENT : TO_SERVER;
+                long scan = all;
+                if (candidateDirection != direction) {
+                    candidateDirection = direction;
+                } else if (autoDetectOnly) {
+                    scan = plan.automatic() | candidates;
+                }
+                long dirty = 0;
+                if (scan == all) {
+                    // Dense detection is faster as a straight array walk.
+                    for (int i = 0; i < fields.length; i++) {
+                        if (detect(fields[i], side, autoDetectOnly)) dirty |= 1L << i;
+                    }
+                } else {
+                    while (scan != 0) {
+                        int i = Long.numberOfTrailingZeros(scan);
+                        if (detect(fields[i], side, autoDetectOnly)) dirty |= 1L << i;
+                        scan &= scan - 1;
+                        // A detector may mark a later manual field while we are walking.
+                        if (candidateDirection != direction) {
+                            for (int j = i + 1; j < fields.length; j++) {
+                                if (detect(fields[j], side, autoDetectOnly)) dirty |= 1L << j;
+                            }
+                            break;
+                        }
+                    }
+                }
+                candidates = dirty | plan.dynamic();
+                hasChange = dirty != 0;
             }
             return changed = hasChange || changed;
+        } catch (RuntimeException | Error e) {
+            candidateDirection = INVALID;
+            throw e;
         } finally {
             updating = false;
+        }
+    }
+
+    private boolean detect(DataField<?> field, LogicalSide side, boolean autoDetectOnly) {
+        var d = field.getDefinition();
+        var source = holder.getSource(d);
+        boolean detect = !autoDetectOnly || d.autoDetect(side);
+        if ((!detect || !field.mustDetect()) && field.isChanged(source)) return true;
+        return detect && field.detectChange(side, source, autoDetectOnly);
+    }
+
+    // Nested holder codecs call writeToNetworkBuffer on their own managers. Keep the
+    // snapshot scope across those calls without touching any manager's broadcast state.
+    private static final ThreadLocal<Set<FieldDataManager>> SNAPSHOT = new ThreadLocal<>();
+
+    private static Set<FieldDataManager> snapshotStack() {
+        var active = SNAPSHOT.get();
+        if (active == null) {
+            active = new ReferenceOpenHashSet<>(4);
+            SNAPSHOT.set(active);
+        }
+        return active;
+    }
+
+    /** Writes a full payload for one observer without consuming pending broadcasts. */
+    public void writeNetworkSnapshot(LogicalSide side, FriendlyByteBuf buf) {
+        var active = snapshotStack();
+        if (!active.add(this)) return;
+        try {
+            var fields = side.isBoth() ? allFields : side.isServer() ? syncToClientFields : syncToServerFields;
+            holder.writeCustomSyncData(buf, true);
+            for (int i = 0; i < fields.length; i++) {
+                var field = fields[i];
+                buf.writeVarInt(i);
+                field.writeSnapshot(side, holder.getSource(field.getDefinition()), buf);
+            }
+        } finally {
+            // Reuse the empty set on the next snapshot, never retain the holder.
+            active.remove(this);
         }
     }
 
@@ -409,55 +493,57 @@ public class FieldDataManager {
      *                 {@code @SyncToClient} fields, {@code CLIENT} the {@code @SyncToServer} ones)
      * @param buf      the buffer to write into
      * @param writeAll {@code true} to write every field of that set, {@code false} to write only the
-     *                 fields detected as changed (incremental sync). After the first server sync a
-     *                 full snapshot may only reach a new watcher, so it cannot acknowledge a delta.
+     *                 fields detected as changed. After the first server sync, full writes may
+     *                 target a single observer and must preserve pending broadcasts.
      */
     public void writeToNetworkBuffer(LogicalSide side, FriendlyByteBuf buf, boolean writeAll) {
         writeToNetworkBuffer(side, buf, writeAll, false);
     }
 
-    // Nested managers write to the same buffer, even if a child was replaced since the last broadcast.
-    private static final class FullSyncBuffer extends FriendlyByteBuf {
-        private final boolean preserve;
-
-        private FullSyncBuffer(FriendlyByteBuf buf, boolean preserve) {
-            super(buf);
-            this.preserve = preserve;
-        }
-    }
-
     /** A broadcast reaches all current watchers and acknowledges even a full update. */
     public void writeToNetworkBuffer(LogicalSide side, FriendlyByteBuf buf, boolean writeAll, boolean broadcast) {
+        if (writeAll) {
+            var active = SNAPSHOT.get();
+            if ((active != null && !active.isEmpty()) || (!broadcast && side == LogicalSide.SERVER && sentToClient)) {
+                writeNetworkSnapshot(side, buf);
+                return;
+            }
+        }
         if (writing) return;
         writing = true;
         try {
             final var fields = side.isBoth() ? allFields : side.isServer() ? syncToClientFields : syncToServerFields;
-            boolean preserve = false;
-            if (writeAll && side == LogicalSide.SERVER) {
-                if (buf instanceof FullSyncBuffer full) {
-                    preserve = full.preserve;
-                } else {
-                    if (!broadcast) updateFieldDirtyFlags(side, true);
-                    preserve = sentToClient && !broadcast;
-                    buf = new FullSyncBuffer(buf, preserve);
-                }
-            }
+            if (writeAll && !broadcast && side == LogicalSide.SERVER) updateFieldDirtyFlags(side, true);
             holder.writeCustomSyncData(buf, writeAll);
-            for (int i = 0; i < fields.length; i++) {
-                var field = fields[i];
-                var d = field.getDefinition();
-                var source = holder.getSource(d);
-                if (writeAll || field.isChanged(source)) {
-                    buf.writeVarInt(i);
-                    field.writeToBuffer(side, source, buf, writeAll || !d.autoDetect(side));
-                    if (!preserve) field.clearChanged(source);
+            byte direction = side.isServer() ? TO_CLIENT : TO_SERVER;
+            int start = 0;
+            if (!writeAll && !side.isBoth() && candidateDirection == direction && !updating) {
+                long pending = candidates;
+                while (pending != 0 && candidateDirection == direction) {
+                    int i = Long.numberOfTrailingZeros(pending);
+                    writeField(fields[i], i, side, buf, false);
+                    pending &= pending - 1;
+                    start = i + 1;
                 }
+                // A codec may have marked a later field. Resume in wire order if invalidated.
+                if (candidateDirection == direction) start = fields.length;
             }
-            if (!preserve) changed = false;
+            for (int i = start; i < fields.length; i++) {
+                writeField(fields[i], i, side, buf, writeAll);
+            }
+            changed = false; // Only clear after successful serialization
             if (side == LogicalSide.SERVER) sentToClient = true;
         } finally {
             writing = false;
         }
+    }
+
+    private void writeField(DataField<?> field, int index, LogicalSide side, FriendlyByteBuf buf, boolean writeAll) {
+        var source = holder.getSource(field.getDefinition());
+        if (!writeAll && !field.isChanged(source)) return;
+        buf.writeVarInt(index);
+        field.writeToBuffer(side, source, buf, writeAll || !field.getDefinition().autoDetect(side));
+        field.clearChanged(source);
     }
 
     /**
@@ -505,7 +591,7 @@ public class FieldDataManager {
      * value, a GUI field) — and it means the field lists have to match: a different list on the
      * receiving side reads the values into the wrong fields instead of failing.</p>
      *
-     * <p>The listed fields are written whether or not they are
+     * <p>Change tracking is not involved: the listed fields are written whether or not they are
      * flagged as changed, and no flag is cleared, so the incremental path can still send them to its
      * own audience. Nothing is written for a field whose value is absent (a null nested holder), on
      * either side, so the payload stays symmetric as long as both sides agree on which of the listed
@@ -525,20 +611,16 @@ public class FieldDataManager {
      */
     public void writeFieldsToBuffer(LogicalSide side, FriendlyByteBuf buf, DataFieldDefinition<?>... fields) {
         if (writing) return;
-        writing = true;
+        var active = snapshotStack();
+        if (!active.add(this)) return;
         try {
-            if (side == LogicalSide.SERVER) buf = new FullSyncBuffer(buf, true);
             for (var field : fields) {
-                var f = allFieldMap.get(field);
+                var f = fieldFor(field);
                 if (f == null) throw ReflectUtil.createFieldNotFoundException(field.key);
-                var source = holder.getSource(field);
-                if (side == LogicalSide.SERVER && field.autoDetect(side) && (f.mustDetect() || !f.isChanged(source))) {
-                    f.detectChange(side, source, true);
-                }
-                f.writeToBuffer(side, source, buf, true);
+                f.writeSnapshot(side, holder.getSource(field), buf);
             }
         } finally {
-            writing = false;
+            active.remove(this);
         }
     }
 
@@ -580,7 +662,7 @@ public class FieldDataManager {
     public void readFieldsFromBuffer(LogicalSide side, FriendlyByteBuf buf, DataFieldDefinition<?>... fields) {
         boolean update = false;
         for (var field : fields) {
-            var f = allFieldMap.get(field);
+            var f = fieldFor(field);
             if (f == null) throw ReflectUtil.createFieldNotFoundException(field.key);
             f.readFromBuffer(side, holder.getSource(field), buf);
             if (field.scheduleUpdate(side)) {
@@ -621,7 +703,7 @@ public class FieldDataManager {
      */
     @NotNull
     public Object writeFieldToValue(DataFieldDefinition<?> field, @NotNull ValueOps ops) {
-            var f = allFieldMap.get(field);
+            var f = fieldFor(field);
             if (f != null) return f.writeToValue(holder.getSource(field), ops);
         throw ReflectUtil.createFieldNotFoundException(field.key);
     }
@@ -635,7 +717,7 @@ public class FieldDataManager {
      * @param field the definition of the field to read
      */
     public void readFieldFromValue(@NotNull Object data, @NotNull ValueOps ops, DataFieldDefinition<?> field) {
-            var f = allFieldMap.get(field);
+            var f = fieldFor(field);
             if (f != null) {
                 f.readFromValue(holder.getSource(field), data, ops);
                 return;
@@ -656,7 +738,7 @@ public class FieldDataManager {
     public Object writeFieldsToValue(@NotNull ValueOps ops, DataFieldDefinition<?>... fields) {
         Map<String, Object> data = new HashMap<>(fields.length + 4);
         for (var field : fields) {
-            var f = allFieldMap.get(field);
+            var f = fieldFor(field);
             if (f == null) throw ReflectUtil.createFieldNotFoundException(field.key);
             var result = f.writeToValue(holder.getSource(field), ops);
             if (result == DataField.NOT_PERSISTED) continue;
@@ -682,7 +764,7 @@ public class FieldDataManager {
         for (var field : fields) {
             var value = map.get(field.key);
             if (value == null) continue;
-            var f = allFieldMap.get(field);
+            var f = fieldFor(field);
             if (f == null) throw ReflectUtil.createFieldNotFoundException(field.key);
             f.readFromValue(holder.getSource(field), value, ops);
         }
@@ -699,7 +781,7 @@ public class FieldDataManager {
     public Object writeFieldToValue(String field, @NotNull ValueOps ops) {
         var d = storage.definitionMap.get(field);
         if (d != null) {
-            var f = allFieldMap.get(d);
+            var f = fieldFor(d);
             if (f != null) return f.writeToValue(holder.getSource(d), ops);
         }
         throw ReflectUtil.createFieldNotFoundException(field);
@@ -712,7 +794,7 @@ public class FieldDataManager {
     public void readFieldFromValue(@NotNull Object data, @NotNull ValueOps ops, String field) {
         var d = storage.definitionMap.get(field);
         if (d != null) {
-            var f = allFieldMap.get(d);
+            var f = fieldFor(d);
             if (f != null) {
                 f.readFromValue(holder.getSource(d), data, ops);
                 return;
@@ -736,7 +818,7 @@ public class FieldDataManager {
         for (var field : fields) {
             var d = storage.definitionMap.get(field);
             if (d == null) throw ReflectUtil.createFieldNotFoundException(field);
-            var f = allFieldMap.get(d);
+            var f = fieldFor(d);
             if (f == null) throw ReflectUtil.createFieldNotFoundException(field);
             var result = f.writeToValue(holder.getSource(d), ops);
             if (result == DataField.NOT_PERSISTED) continue;
@@ -763,7 +845,7 @@ public class FieldDataManager {
             if (d == null) throw ReflectUtil.createFieldNotFoundException(field);
             var value = map.get(d.key);
             if (value == null) continue;
-            var f = allFieldMap.get(d);
+            var f = fieldFor(d);
             if (f == null) throw ReflectUtil.createFieldNotFoundException(field);
             f.readFromValue(holder.getSource(d), value, ops);
         }
@@ -782,6 +864,47 @@ public class FieldDataManager {
     @NotNull
     public Object writeToValue(@NotNull ValueOps ops) {
         return writeToValue(ops, saveFields);
+    }
+
+    /**
+     * Encodes a disk save using the ordinary JavaValueOps string-map format. Only the
+     * custom hook needs a map. Buffer field results once so the entry count is known
+     * before encoding, even when defaults are omitted or a custom key is overwritten.
+     */
+    public byte[] writeSaveBytes(JavaValueOps ops) {
+        if (getClass() != FieldDataManager.class) return ops.toBytes(writeToValue(ops));
+        var custom = new HashMap<String, Object>(4);
+        holder.writeCustomSaveData(custom, ops);
+        var values = new Object[saveFields.length];
+        int count = 0;
+        for (int i = 0; i < saveFields.length; i++) {
+            var field = saveFields[i];
+            var d = field.getDefinition();
+            var value = field.writeToValue(holder.getSource(d), ops);
+            if (value == DataField.NOT_PERSISTED || (!d.saveEmpty && ops.isNull(value))) continue;
+            if (!custom.isEmpty()) custom.remove(d.key);
+            values[i] = value == null ? ops.createNull() : value;
+            count++;
+        }
+        count += custom.size();
+        if (count == 0) return new byte[]{ValueOps.Type.NULL};
+        var buf = Unpooled.buffer(64 + Math.min(count, 512) * 24);
+        try {
+            buf.writeByte(ValueOps.Type.STRING_MAP);
+            VarInts.write(buf, count);
+            for (int i = 0; i < values.length; i++) {
+                if (values[i] == null) continue;
+                buf.writeBytes(storage.encodedSaveKeys[i]);
+                ops.writeValue(values[i], buf);
+            }
+            if (!custom.isEmpty()) custom.forEach((key, value) -> {
+                JavaValueOps.writeString(buf, key);
+                ops.writeValue(value, buf);
+            });
+            return io.netty.buffer.ByteBufUtil.getBytes(buf);
+        } finally {
+            buf.release();
+        }
     }
 
     /**

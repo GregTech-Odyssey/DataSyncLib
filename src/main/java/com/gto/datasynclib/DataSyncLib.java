@@ -124,6 +124,11 @@ public final class DataSyncLib {
         if (FMLLoader.isProduction()) return;
         // Register test blocks and block entities (development mode only)
         var modEventBus = context.getModEventBus();
+        com.gto.datasynclib.test.lab.LabContent.register(modEventBus);
+        if (FMLLoader.getDist().isClient()) {
+            com.gto.datasynclib.test.lab.LabMenuClient.register(modEventBus);
+            com.gto.datasynclib.test.lab.entity.LabEntityClient.register(modEventBus);
+        }
         ModBlocks.BLOCKS.register(modEventBus);
         ModBlockEntities.BLOCK_ENTITIES.register(modEventBus);
         ModItems.ITEMS.register(modEventBus);
@@ -160,14 +165,14 @@ public final class DataSyncLib {
             // entry point a downstream annotation uses.
             registerAnnotation(SaveToItem.class, SaveToItemMetadata::create);
             // Primitive field factories (exact-type match)
-            registerFactory(boolean.class, BooleanField::new);
-            registerFactory(byte.class, ByteField::new);
-            registerFactory(char.class, CharField::new);
-            registerFactory(double.class, DoubleField::new);
-            registerFactory(float.class, FloatField::new);
-            registerFactory(int.class, IntField::new);
-            registerFactory(long.class, LongField::new);
-            registerFactory(short.class, ShortField::new);
+            registerLocal(boolean.class, BooleanField::new);
+            registerLocal(byte.class, ByteField::new);
+            registerLocal(char.class, CharField::new);
+            registerLocal(double.class, DoubleField::new);
+            registerLocal(float.class, FloatField::new);
+            registerLocal(int.class, IntField::new);
+            registerLocal(long.class, LongField::new);
+            registerLocal(short.class, ShortField::new);
             // Object field factory: matches any type with a registered DataSyncCodec
             registerCustomFactory(DataSyncCodec::contains, k -> ObjCodecField::new, 100);
 

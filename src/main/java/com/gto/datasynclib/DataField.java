@@ -99,6 +99,15 @@ public interface DataField<T> {
     void writeToBuffer(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data, boolean writeAll);
 
     /**
+     * Writes the full value for one observer without changing the broadcast baseline.
+     * Stateful writers are isolated by default; pure encoders can override this to avoid allocation.
+     */
+    default void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        var definition = getDefinition();
+        definition.factory.create(definition).writeToBuffer(side, source, data, true);
+    }
+
+    /**
      * Reads the field's value from a network buffer and applies it to the source object.
      * Should fire the registered listener if one is configured.
      *

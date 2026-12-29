@@ -98,6 +98,7 @@ public final class NbtValueOpsTests {
             log("all checks passed");
         } else {
             log((failures.size() - start) + " FAILURE(S): " + failures);
+            throw new AssertionError(failures);
         }
     }
 

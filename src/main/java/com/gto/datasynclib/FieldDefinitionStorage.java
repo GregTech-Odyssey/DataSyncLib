@@ -641,9 +641,62 @@ public final class FieldDefinitionStorage {
     final Reference2ReferenceOpenHashMap<Class<?>, List<DataFieldDefinition<?>>> typeDefinitions = new Reference2ReferenceOpenHashMap<>();
     final HashMap<String, DataFieldDefinition<?>> definitionMap;
     final DataFieldDefinition<?>[] allDefinitions;
+    // Inherited definitions can occupy different sorted slots in different holder classes.
+    private final Reference2IntOpenHashMap<DataFieldDefinition<?>> fieldIndices;
+
+    int indexOf(DataFieldDefinition<?> definition) {
+        return fieldIndices.getInt(definition);
+    }
+
+    // Only these built-ins have no independent source of dirty marks. An extension
+    // registered for the same Java type must still be polled, hence the factory marker.
+    interface LocalFactory<T> extends DataField.Factory<T> {}
+
+    static <T> void registerLocal(Class<T> type, LocalFactory<T> factory) {
+        registerFactory(type, factory);
+    }
+
+    record SyncPlan(long automatic, long dynamic) {
+        static SyncPlan of(DataFieldDefinition<?>[] fields, LogicalSide side) {
+            if (fields.length == 0 || fields.length > Long.SIZE) return null;
+            long automatic = 0, dynamic = 0;
+            for (int i = 0; i < fields.length; i++) {
+                long bit = 1L << i;
+                if (!(fields[i].factory instanceof LocalFactory<?>)) dynamic |= bit;
+                if (fields[i].autoDetect(side)) automatic |= bit;
+            }
+            // When every field needs polling, recording bits adds work to every idle tick.
+            long scan = automatic | dynamic;
+            return Long.bitCount(scan) == fields.length ? null : new SyncPlan(scan, dynamic);
+        }
+    }
+
+    @Nullable final SyncPlan toClientPlan;
+    @Nullable final SyncPlan toServerPlan;
     final DataFieldDefinition<?>[] saveDefinitions;
+    final byte[][] encodedSaveKeys;
+    private static byte[][] encodeKeys(DataFieldDefinition<?>[] definitions) {
+        var keys = new byte[definitions.length][];
+        if (keys.length == 0) return keys;
+        var buf = io.netty.buffer.Unpooled.buffer();
+        try {
+            for (int i = 0; i < keys.length; i++) {
+                com.gto.datasynclib.datastream.codec.JavaValueOps.writeString(buf.clear(), definitions[i].key);
+                keys[i] = io.netty.buffer.ByteBufUtil.getBytes(buf);
+            }
+            return keys;
+        } finally {
+            buf.release();
+        }
+    }
     final DataFieldDefinition<?>[] syncToClientDefinitions;
     final DataFieldDefinition<?>[] syncToServerDefinitions;
+
+    /** Whether the default manager has outgoing fields, without constructing an instance manager. */
+    public boolean hasSyncFields(LogicalSide side) {
+        return (side.isServer() ? syncToClientDefinitions : syncToServerDefinitions).length != 0;
+    }
+
     /**
      * The registered extension annotations present on this class's fields, as annotation type →
      * the fields carrying it, each paired with its definition and metadata. See
@@ -667,10 +720,14 @@ public final class FieldDefinitionStorage {
 
     private FieldDefinitionStorage() {
         definitionMap = new HashMap<>(0);
+        fieldIndices = new Reference2IntOpenHashMap<>(0);
+        fieldIndices.defaultReturnValue(-1);
         allDefinitions = new DataFieldDefinition[0];
         saveDefinitions = new DataFieldDefinition[0];
+        encodedSaveKeys = new byte[0][];
         syncToClientDefinitions = new DataFieldDefinition[0];
         syncToServerDefinitions = new DataFieldDefinition[0];
+        toClientPlan = toServerPlan = null;
         annotatedFields = new Reference2ReferenceOpenHashMap<>(0);
         annotatedDefinitions = new Reference2ReferenceOpenHashMap<>(0);
         annotationTypes = Collections.unmodifiableSet(annotatedFields.keySet());
@@ -682,18 +739,25 @@ public final class FieldDefinitionStorage {
         var saveList = new ArrayList<DataFieldDefinition<?>>();
         var syncToClientList = new ArrayList<DataFieldDefinition<?>>();
         var syncToServerList = new ArrayList<DataFieldDefinition<?>>();
-        fields.forEach(d -> {
+        fieldIndices = new Reference2IntOpenHashMap<>(fields.size());
+        fieldIndices.defaultReturnValue(-1);
+        for (int i = 0; i < fields.size(); i++) {
+            var d = fields.get(i);
+            fieldIndices.put(d, i);
             if (definitionMap.put(d.key, d) != null)
                 throw new RuntimeException("Duplicate sync field key: " + d.key + " in class " + d.field.getDeclaringClass().getName());
             typeDefinitions.computeIfAbsent(d.field.getType(), k -> new ArrayList<>()).add(d);
             if (d.isSave) saveList.add(d);
             if (d.isSyncToClient) syncToClientList.add(d);
             if (d.isSyncToServer) syncToServerList.add(d);
-        });
+        }
         allDefinitions = fields.toArray(new DataFieldDefinition[0]);
         saveDefinitions = saveList.toArray(new DataFieldDefinition[0]);
+        encodedSaveKeys = encodeKeys(saveDefinitions);
         syncToClientDefinitions = syncToClientList.toArray(new DataFieldDefinition[0]);
         syncToServerDefinitions = syncToServerList.toArray(new DataFieldDefinition[0]);
+        toClientPlan = SyncPlan.of(syncToClientDefinitions, LogicalSide.SERVER);
+        toServerPlan = SyncPlan.of(syncToServerDefinitions, LogicalSide.CLIENT);
         this.annotatedFields = groupAnnotatedFields(annotatedFields);
         this.annotatedDefinitions = groupAnnotatedDefinitions(this.annotatedFields);
         this.annotationTypes = Collections.unmodifiableSet(this.annotatedFields.keySet());

@@ -29,6 +29,11 @@ public final class LongField extends AbstractField<Long> {
     }
 
     @Override
+    public void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        data.writeVarLong(definition.getLong(source));
+    }
+
+    @Override
     public void writeToBuffer(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data, boolean writeAll) {
         var value = definition.getLong(source);
         lastValue = value;

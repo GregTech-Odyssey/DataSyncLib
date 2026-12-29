@@ -11,6 +11,7 @@ import com.gto.datasynclib.listener.ObjNotifiableHolder;
 import com.gto.datasynclib.remote.RemoteBlockEntityPacket;
 import com.gto.datasynclib.remote.RemoteEntityPacket;
 import com.gto.datasynclib.remote.RemoteInvoker;
+import com.gto.datasynclib.util.AsyncExecutor;
 import com.gto.datasynclib.util.ByteBufUtil;
 import com.gto.datasynclib.util.DiskByteBufCodecs;
 import com.gto.datasynclib.util.ReflectUtil;
@@ -27,6 +28,9 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.*;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
@@ -545,7 +549,16 @@ public final class DataSyncSelfTests {
      */
     public void run() {
         testDiskRoundTrip();
+        testSaveBytes();
+        testMenuSync();
+        PrimitiveDeltaTests.runAll();
+        ListSyncTests.runAll();
         testNetworkRoundTrip();
+        testObserverSnapshot();
+        testMutableArrays();
+        testSharedFieldIndices();
+        testSparseSync();
+        testSendBatching();
         testSubsetBufferSync();
         testNullAndDefaultSkipping();
         testOptionalCodecs();
@@ -558,6 +571,82 @@ public final class DataSyncSelfTests {
         // Last: it registers an annotation, which applies to classes scanned from here on.
         testExtensionAnnotations();
         report();
+    }
+
+    static final class TestMenu extends com.gto.datasynclib.menu.FieldDataHolderMenu {
+        @SyncToClient int progress;
+        @SyncToServer int selection;
+        TestMenu(int id) { super(null, id); }
+        @Override public boolean stillValid(net.minecraft.world.entity.player.Player player) { return true; }
+        @Override public net.minecraft.world.item.ItemStack quickMoveStack(net.minecraft.world.entity.player.Player player, int slot) {
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        }
+    }
+
+    private void testMenuSync() {
+        var server = new TestMenu(3);
+        var client = new TestMenu(3);
+        server.progress = 14;
+        expect("menu.waitForOpen", client.collectMenuSync(LogicalSide.CLIENT) == null);
+        var open = server.collectMenuSync(LogicalSide.SERVER);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            open.encode(buf);
+            open = com.gto.datasynclib.network.MenuSyncPacket.decode(buf);
+        } finally {
+            buf.release();
+        }
+        expect("menu.differentId", !new TestMenu(4).applyMenuSync(LogicalSide.CLIENT, open));
+        expect("menu.open", client.applyMenuSync(LogicalSide.CLIENT, open));
+        expect("menu.initial", 14, client.progress);
+        expect("menu.idle", server.collectMenuSync(LogicalSide.SERVER) == null);
+        server.progress = 20;
+        var update = server.collectMenuSync(LogicalSide.SERVER);
+        expect("menu.delta", client.applyMenuSync(LogicalSide.CLIENT, update) && client.progress == 20);
+        client.selection = 2;
+        var request = client.collectMenuSync(LogicalSide.CLIENT);
+        expect("menu.request", server.applyMenuSync(LogicalSide.SERVER, request) && server.selection == 2);
+        var reopened = new TestMenu(3);
+        reopened.collectMenuSync(LogicalSide.SERVER);
+        expect("menu.stale", !reopened.applyMenuSync(LogicalSide.SERVER, request));
+        expect("menu.replay", !client.applyMenuSync(LogicalSide.CLIENT, open));
+    }
+
+    static final class SaveBytesHolder implements IFieldDataHolder {
+        @SaveToDisk(key = "能量⚡", defaultValue = "0") int energy;
+        @SaveToDisk(saveEmpty = true) String empty;
+        private final FieldDataManager manager = new FieldDataManager(this);
+
+        @Override public FieldDataManager getFieldDataManager() { return manager; }
+
+        @Override public void writeCustomSaveData(Map<String, Object> data, ValueOps ops) {
+            ops.putInt(data, "能量⚡", 15);
+            ops.putInt(data, "version", ops.dataVersion());
+        }
+    }
+
+    private void testSaveBytes() {
+        var ops = JavaValueOps.create(7);
+        var src = new SaveBytesHolder();
+        for (int energy : new int[]{0, 1250}) {
+            src.energy = energy;
+            var old = ops.fromBytes(ops.toBytes(src.manager.writeToValue(ops)));
+            var saved = ops.fromBytes(src.manager.writeSaveBytes(ops));
+            expect("saveBytes.compatible", old, saved);
+            var dst = new SaveBytesHolder();
+            dst.manager.readFromValue(saved, ops);
+            expect("saveBytes.override", energy == 0 ? 15 : energy, dst.energy);
+            expect("saveBytes.version", 7, ops.getInt(ops.getStringMap(saved), "version"));
+        }
+        var empty = new IndexBase().getFieldDataManager();
+        expect("saveBytes.empty", ops.isNull(ops.fromBytes(empty.writeSaveBytes(ops))));
+        var src2 = new SyncHolder();
+        src2.child.ticks = 777;
+        src2.intArray[2] = 21;
+        var dst2 = new SyncHolder();
+        dst2.manager.readFromValue(ops.fromBytes(src2.manager.writeSaveBytes(ops)), ops);
+        expect("saveBytes.nested", 777, dst2.child.ticks);
+        expect("saveBytes.array", src2.intArray, dst2.intArray);
     }
 
     private void testDiskRoundTrip() {
@@ -598,6 +687,228 @@ public final class DataSyncSelfTests {
         expect("disk.child.enabled", src.child.enabled, dst.child.enabled);
         expect("disk.child.facing", src.child.facing, dst.child.facing);
         expect("disk.child.values", src.child.values, dst.child.values);
+    }
+
+    private void testSendBatching() {
+        var queue = new ArrayDeque<Runnable>();
+        Executor target = queue::addLast;
+        Executor other = queue::addLast;
+        var received = new ArrayList<Integer>();
+        var service = Executors.newSingleThreadScheduledExecutor(AsyncExecutor.ExecutorThread::new);
+        var worker = new AsyncExecutor(service, 1);
+        worker.activate();
+        try {
+            var done = new java.util.concurrent.CompletableFuture<Void>();
+            worker.enqueueTask(() -> {
+                for (int i = 0; i < 10_000; i++) {
+                    int id = i;
+                    AsyncExecutor.submitSend(target, () -> received.add(id));
+                }
+                // The waiting queue is only merged at the start of the next pass.
+                worker.enqueueTask(() -> {
+                    AsyncExecutor.submitSend(target, () -> received.add(10_000));
+                    AsyncExecutor.submitSend(other, () -> received.add(10_001));
+                    AsyncExecutor.submitSend(target, () -> received.add(10_002));
+                    Executor inline = Runnable::run;
+                    AsyncExecutor.submitSend(inline, () -> received.add(-2));
+                    AsyncExecutor.submitSend(inline, () -> received.add(-1));
+                    done.complete(null);
+                }, 0);
+            }, 0);
+            done.get(5, TimeUnit.SECONDS);
+            expect("batch.boundaries", 40 + 3, queue.size());
+            expect("batch.started", List.of(-2, -1), received);
+            received.clear();
+            while (!queue.isEmpty()) queue.removeFirst().run();
+            boolean ordered = received.size() == 10_003;
+            for (int i = 0; ordered && i < received.size(); i++) ordered = received.get(i) == i;
+            expect("batch.onceInOrder", ordered);
+            AsyncExecutor.submitSend(target, () -> {});
+            AsyncExecutor.submitSend(target, () -> {});
+            expect("batch.outsideWorker", 2, queue.size());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError(e);
+        } finally {
+            service.shutdownNow();
+        }
+    }
+
+    static class Sparse64 implements IFieldDataHolder {
+        @SyncToClient @SyncToServer int a;
+        @SyncToClient(autoDetect = false) int
+                f01,f02,f03,f04,f05,f06,f07,f08,f09,f10,
+                f11,f12,f13,f14,f15,f16,f17,f18,f19,f20,
+                f21,f22,f23,f24,f25,f26,f27,f28,f29,f30,
+                f31,f32,f33,f34,f35,f36,f37,f38,f39,f40,
+                f41,f42,f43,f44,f45,f46,f47,f48,f49,f50,
+                f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62;
+        @SyncToClient int z;
+        final FieldDataManager manager = new FieldDataManager(this);
+
+        @Override
+        public FieldDataManager getFieldDataManager() {
+            return manager;
+        }
+    }
+
+    static final class Sparse65 extends Sparse64 {
+        @SyncToClient int zz;
+    }
+
+    static final class MixedSync extends SyncHolder {
+        @SyncToClient(autoDetect = false) int manual;
+    }
+
+    private void testSparseSync() {
+        var h = new Sparse64();
+        var m = h.manager;
+        var server = LogicalSide.SERVER;
+        expect("sparse.clean", !m.updateFieldDirtyFlags(server, true));
+        h.a = 3;
+        h.f31 = 4;
+        h.z = 5;
+        expect("sparse.detect", m.updateFieldDirtyFlags(server, true));
+        expect("sparse.bit63", Arrays.equals(new byte[]{0, 3, 63, 5}, syncBytes(m, server, false)));
+        expect("sparse.manualSkipped", !m.updateFieldDirtyFlags(server, true));
+        m.markFieldsForSync("f31");
+        expect("sparse.lateMark", Arrays.equals(new byte[]{31, 4}, syncBytes(m, server, false)));
+        h.f31 = 6;
+        expect("sparse.force", m.updateFieldDirtyFlags(server, false));
+        expect("sparse.sticky", m.updateFieldDirtyFlags(server, true));
+        expect("sparse.forcedBytes", Arrays.equals(new byte[]{31, 6}, syncBytes(m, server, false)));
+        h.a = 7;
+        m.updateFieldDirtyFlags(LogicalSide.CLIENT, true);
+        expect("sparse.direction", Arrays.equals(new byte[]{0, 7}, syncBytes(m, server, false)));
+        h.z = 9;
+        m.updateFieldDirtyFlags(server, true);
+        m.clearAllChangeMarks();
+        expect("sparse.cleared", syncBytes(m, server, false).length == 0);
+        var wide = new Sparse65();
+        wide.zz = 11;
+        wide.manager.updateFieldDirtyFlags(server, true);
+        expect("sparse.bit64Fallback", Arrays.equals(new byte[]{64, 11}, syncBytes(wide.manager, server, false)));
+
+        var src = new MixedSync();
+        var dst = new MixedSync();
+        var mixed = src.getFieldDataManager();
+        mixed.updateFieldDirtyFlags(server, true);
+        syncBytes(mixed, server, true);
+        src.manual = 77;
+        src.child.ticks = 18;
+        expect("sparse.childDetected", mixed.updateFieldDirtyFlags(server, true));
+        readSyncBytes(dst.getFieldDataManager(), LogicalSide.CLIENT, syncBytes(mixed, server, false));
+        expect("sparse.childApplied", 18, dst.child.ticks);
+        expect("sparse.manualNotSent", 0, dst.manual);
+    }
+
+    static class IndexBase implements IFieldDataHolder {
+        @SyncToClient int middle;
+        private final FieldDataManager manager = new FieldDataManager(this);
+
+        @Override
+        public FieldDataManager getFieldDataManager() {
+            return manager;
+        }
+    }
+
+    static final class IndexChild extends IndexBase {
+        @SaveToDisk int first;
+        @SyncToServer int last;
+    }
+
+    static final class Unrelated extends IndexBase {
+        @SaveToDisk int first;
+    }
+
+    private void testSharedFieldIndices() {
+        var base = new IndexBase();
+        var a = new IndexChild();
+        var b = new IndexChild();
+        var am = a.getFieldDataManager();
+        var bm = b.getFieldDataManager();
+        expect("indices.sharedStorage", am.storage == bm.storage);
+        var inherited = base.getFieldDataManager().getFieldDefinition("middle");
+        a.middle = 42;
+        am.markFieldsForSync(inherited);
+        expect("indices.independentMarks", syncBytes(bm, LogicalSide.SERVER, false).length == 0);
+        readSyncBytes(bm, LogicalSide.CLIENT, syncBytes(am, LogicalSide.SERVER, false));
+        expect("indices.inherited", 42, b.middle);
+        a.first = 13;
+        bm.readFromValue(am.writeToValue(JavaValueOps.INSTANCE), JavaValueOps.INSTANCE);
+        expect("indices.saveSubset", 13, b.first);
+        var foreign = new Unrelated().getFieldDataManager().getFieldDefinition("first");
+        try {
+            am.markFieldsForSync(foreign);
+            expect("indices.rejectSameName", false);
+        } catch (IllegalArgumentException expected) {
+            expect("indices.rejectSameName", true);
+        }
+        am.markFieldsForSync("middle");
+        am.clearAllChangeMarks();
+        expect("indices.clear", syncBytes(am, LogicalSide.SERVER, false).length == 0);
+    }
+
+    static final class MutableArrays implements IFieldDataHolder {
+        @SyncToClient @Access int[] values = new int[2];
+        private final FieldDataManager manager = new FieldDataManager(this);
+
+        @Override
+        public FieldDataManager getFieldDataManager() {
+            return manager;
+        }
+    }
+
+    private void testMutableArrays() {
+        var src = new MutableArrays();
+        var dst = new MutableArrays();
+        var manager = src.manager;
+        expect("array.serverRegistration", manager.storage.hasSyncFields(LogicalSide.SERVER));
+        expect("array.noClientRegistration", !manager.storage.hasSyncFields(LogicalSide.CLIENT));
+        for (int length : new int[]{2, 2, 5}) {
+            src.values = new int[length];
+            src.values[length - 1] = 99;
+            dst.values = new int[length];
+            expect("array.replacement", manager.updateFieldDirtyFlags(LogicalSide.SERVER, true));
+            readSyncBytes(dst.manager, LogicalSide.CLIENT, syncBytes(manager, LogicalSide.SERVER, false));
+            expect("array.replacementReceived", src.values, dst.values);
+            // Immediately restore the previous array's contents after a same-size replacement.
+            for (int value : new int[]{0, 17, 39, 0}) {
+                src.values[length - 1] = value;
+                expect("array.inPlace", manager.updateFieldDirtyFlags(LogicalSide.SERVER, true));
+                readSyncBytes(dst.manager, LogicalSide.CLIENT, syncBytes(manager, LogicalSide.SERVER, false));
+                expect("array.received", src.values, dst.values);
+                expect("array.stable", !manager.updateFieldDirtyFlags(LogicalSide.SERVER, true));
+            }
+        }
+    }
+
+    private void testObserverSnapshot() {
+        var server = new SyncHolder();
+        var existing = new SyncHolder();
+        var joining = new SyncHolder();
+        var manager = server.manager;
+        server.counter = 100;
+        readSyncBytes(existing.manager, LogicalSide.CLIENT, syncBytes(manager, LogicalSide.SERVER, true));
+        server.counter = 200;
+        server.child.ticks = 42;
+        // Before detection: a snapshot must not overwrite the last broadcast values.
+        byte[] snapshot = ByteBufUtil.writeToBytes(FriendlyByteBuf::new,
+                buf -> manager.writeNetworkSnapshot(LogicalSide.SERVER, buf));
+        readSyncBytes(joining.manager, LogicalSide.CLIENT, snapshot);
+        expect("snapshot.joining", 200, joining.counter);
+        expect("snapshot.joiningChild", 42, joining.child.ticks);
+        expect("snapshot.detect", true, manager.updateFieldDirtyFlags(LogicalSide.SERVER, true));
+        // After detection: another join must not clear pending dirty marks.
+        ByteBufUtil.writeToBytes(FriendlyByteBuf::new,
+                buf -> manager.writeNetworkSnapshot(LogicalSide.SERVER, buf));
+        expect("snapshot.pending", true, manager.isChanged());
+        readSyncBytes(existing.manager, LogicalSide.CLIENT, syncBytes(manager, LogicalSide.SERVER, false));
+        expect("snapshot.existing", 200, existing.counter);
+        expect("snapshot.existingChild", 42, existing.child.ticks);
+        expect("snapshot.committed", false, manager.isChanged());
     }
 
     private void testNetworkRoundTrip() {
@@ -1465,6 +1776,7 @@ public final class DataSyncSelfTests {
             System.out.println(LOG + "ALL TESTS PASSED");
         } else {
             System.err.println(LOG + failures.size() + " FAILURE(S): " + failures);
+            throw new AssertionError(failures);
         }
     }
 

@@ -1,10 +1,12 @@
 package com.gto.datasynclib.forge;
 
+import com.gto.datasynclib.network.DataSyncNetwork;
 import com.gto.datasynclib.network.TrackedChunkIndex;
 import com.gto.datasynclib.util.AsyncExecutor;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraftforge.event.level.ChunkWatchEvent;
@@ -76,6 +78,8 @@ public final class DataSyncEvent {
                         TrackedChunkIndex.onLevelUnload(serverLevel);
                     }
                 });
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, TickEvent.PlayerTickEvent.class,
+                DataSyncNetwork::tickMenu);
         if (FMLLoader.getDist().isClient()) {
             ClientHooks.init();
         }

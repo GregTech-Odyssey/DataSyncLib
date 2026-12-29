@@ -29,6 +29,11 @@ public final class BooleanField extends AbstractField<Boolean> {
     }
 
     @Override
+    public void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        data.writeBoolean(definition.getBoolean(source));
+    }
+
+    @Override
     public void writeToBuffer(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data, boolean writeAll) {
         var value = definition.getBoolean(source);
         lastValue = value;

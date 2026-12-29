@@ -46,6 +46,11 @@ public final class IntField extends AbstractField<Integer> {
     }
 
     @Override
+    public void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        data.writeVarInt(definition.getInt(source));
+    }
+
+    @Override
     public void writeToBuffer(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data, boolean writeAll) {
         var value = definition.getInt(source);
         lastValue = value;
