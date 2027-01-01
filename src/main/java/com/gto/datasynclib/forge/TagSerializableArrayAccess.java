@@ -137,6 +137,11 @@ public final class TagSerializableArrayAccess extends AbstractFieldAccess<INBTSe
                 }
             }
         }
+    }
+
+    @Override
+    public void clearChanged(@NotNull Object source) {
+        super.clearChanged(source);
         dirtySlots.clear();
     }
 
@@ -145,9 +150,9 @@ public final class TagSerializableArrayAccess extends AbstractFieldAccess<INBTSe
         for (var element : instance) {
             var type = TagTypes.getType(data.readByte());
             if (type == EndTag.TYPE) continue;
-            if (element == null) continue;
             try {
-                element.deserializeNBT(type.load(new ByteBufInputStream(data), 0, NbtAccounter.UNLIMITED));
+                var tag = type.load(new ByteBufInputStream(data), 0, NbtAccounter.UNLIMITED);
+                if (element != null) element.deserializeNBT(tag);
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }

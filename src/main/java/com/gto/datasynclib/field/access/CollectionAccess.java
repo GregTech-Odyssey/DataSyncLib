@@ -7,12 +7,15 @@ import com.gto.datasynclib.datastream.codec.ValueOps;
 import net.minecraft.network.FriendlyByteBuf;
 import org.jetbrains.annotations.NotNull;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
+import java.util.Objects;
 
 /**
  * Synchronizes a generic java.util.Collection with element-level codec support.
- * Change detection uses hashCode() comparison.
+ * Ordered lists also compare their contents against the last broadcast.
  * Each element is individually encoded/decoded with null support.
  */
 
@@ -20,6 +23,8 @@ public final class CollectionAccess<E> extends AbstractFieldAccess<Collection> {
 
     private final DataSyncCodec<E> elementCodec;
     private int hashCode;
+    private Object[] lastList;
+    private boolean observedChange;
 
     @SuppressWarnings("unchecked")
     public CollectionAccess(DataFieldDefinition<Collection> definition) {
@@ -32,6 +37,7 @@ public final class CollectionAccess<E> extends AbstractFieldAccess<Collection> {
 
     @Override
     protected boolean hasChange(@NotNull LogicalSide side, @NotNull Collection instance, boolean autoDetectOnly) {
+        if (instance instanceof List<?> list) return observedChange || differs(list);
         var hashCode = instance.hashCode();
         if (hashCode != this.hashCode) {
             this.hashCode = hashCode;
@@ -40,8 +46,54 @@ public final class CollectionAccess<E> extends AbstractFieldAccess<Collection> {
         return false;
     }
 
+    private boolean differs(List<?> list) {
+        if (lastList == null || lastList.length != list.size() || hashCode != list.hashCode()) return true;
+        int i = 0;
+        for (var value : list) {
+            if (!Objects.deepEquals(value, lastList[i++])) return true;
+        }
+        return false;
+    }
+
+    @Override
+    public void writeSnapshot(@NotNull LogicalSide side, @NotNull Object source, @NotNull FriendlyByteBuf data) {
+        var value = getInstance(source);
+        if (definition.instanceAsValue) {
+            super.writeSnapshot(side, source, data);
+        } else if (value != null) {
+            writeElements(value, data);
+        }
+        // A joining observer can see a temporary edit that reverts before the next broadcast.
+        if (value instanceof List<?> list && differs(list)) observedChange = true;
+    }
+
     @Override
     protected void doWriteBuffer(@NotNull LogicalSide side, @NotNull Collection instance, @NotNull FriendlyByteBuf data, boolean writeAll) {
+        writeElements(instance, data);
+        if (instance instanceof List<?> list) {
+            hashCode = list.hashCode();
+            if (lastList == null || lastList.length != list.size()) lastList = new Object[list.size()];
+            int i = 0;
+            for (var value : list) {
+                if (value != null && value.getClass().isArray()) {
+                    int length = Array.getLength(value);
+                    Object copy = lastList[i];
+                    if (copy == null || copy.getClass() != value.getClass() || Array.getLength(copy) != length) {
+                        copy = Array.newInstance(value.getClass().getComponentType(), length);
+                    }
+                    System.arraycopy(value, 0, copy, 0, length);
+                    lastList[i++] = copy;
+                } else {
+                    lastList[i++] = value;
+                }
+            }
+        } else {
+            lastList = null;
+        }
+        observedChange = false;
+    }
+
+    private void writeElements(Collection instance, FriendlyByteBuf data) {
         data.writeVarInt(instance.size());
         instance.forEach(element -> {
             if (element == null) {

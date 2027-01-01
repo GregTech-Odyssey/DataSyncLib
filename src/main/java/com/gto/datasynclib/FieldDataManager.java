@@ -93,6 +93,7 @@ public class FieldDataManager {
     private final DataField<?>[] saveFields;
     @Getter
     private boolean changed;
+    private boolean sentToClient;
     private volatile boolean updating;
     private volatile boolean writing;
     // Candidates are a hint for one direction only. The field's dirty flag stays authoritative.
@@ -442,12 +443,13 @@ public class FieldDataManager {
     private boolean detect(DataField<?> field, LogicalSide side, boolean autoDetectOnly) {
         var d = field.getDefinition();
         var source = holder.getSource(d);
-        if (!field.mustDetect() && field.isChanged(source)) return true;
-        return (!autoDetectOnly || d.autoDetect(side)) && field.detectChange(side, source, autoDetectOnly);
+        boolean detect = !autoDetectOnly || d.autoDetect(side);
+        if ((!detect || !field.mustDetect()) && field.isChanged(source)) return true;
+        return detect && field.detectChange(side, source, autoDetectOnly);
     }
 
     // Nested holder codecs call writeToNetworkBuffer on their own managers. Keep the
-    // snapshot scope across those calls without touching any manager's broadcast state.
+    // snapshot scope across those calls without consuming any pending broadcast.
     private static final ThreadLocal<Set<FieldDataManager>> SNAPSHOT = new ThreadLocal<>();
 
     private static Set<FieldDataManager> snapshotStack() {
@@ -465,6 +467,9 @@ public class FieldDataManager {
         if (!active.add(this)) return;
         try {
             var fields = side.isBoth() ? allFields : side.isServer() ? syncToClientFields : syncToServerFields;
+            // A joining observer can see an edit that reverts before the next tracked tick.
+            // Detect it once for the whole tree, without acknowledging any pending broadcast.
+            if (side == LogicalSide.SERVER && active.size() == 1) updateFieldDirtyFlags(side, true);
             holder.writeCustomSyncData(buf, true);
             for (int i = 0; i < fields.length; i++) {
                 var field = fields[i];
@@ -491,13 +496,18 @@ public class FieldDataManager {
      *                 {@code @SyncToClient} fields, {@code CLIENT} the {@code @SyncToServer} ones)
      * @param buf      the buffer to write into
      * @param writeAll {@code true} to write every field of that set, {@code false} to write only the
-     *                 fields detected as changed (incremental sync); the dirty flags of the written
-     *                 fields are cleared afterwards
+     *                 fields detected as changed. After the first server sync, full writes may
+     *                 target a single observer and must preserve pending broadcasts.
      */
     public void writeToNetworkBuffer(LogicalSide side, FriendlyByteBuf buf, boolean writeAll) {
+        writeToNetworkBuffer(side, buf, writeAll, false);
+    }
+
+    /** A broadcast reaches all current watchers and acknowledges even a full update. */
+    public void writeToNetworkBuffer(LogicalSide side, FriendlyByteBuf buf, boolean writeAll, boolean broadcast) {
         if (writeAll) {
             var active = SNAPSHOT.get();
-            if (active != null && !active.isEmpty()) {
+            if ((active != null && !active.isEmpty()) || (!broadcast && side == LogicalSide.SERVER && sentToClient)) {
                 writeNetworkSnapshot(side, buf);
                 return;
             }
@@ -506,6 +516,7 @@ public class FieldDataManager {
         writing = true;
         try {
             final var fields = side.isBoth() ? allFields : side.isServer() ? syncToClientFields : syncToServerFields;
+            if (writeAll && !broadcast && side == LogicalSide.SERVER) updateFieldDirtyFlags(side, true);
             holder.writeCustomSyncData(buf, writeAll);
             byte direction = side.isServer() ? TO_CLIENT : TO_SERVER;
             int start = 0;
@@ -524,6 +535,7 @@ public class FieldDataManager {
                 writeField(fields[i], i, side, buf, writeAll);
             }
             changed = false; // Only clear after successful serialization
+            if (side == LogicalSide.SERVER) sentToClient = true;
         } finally {
             writing = false;
         }
@@ -533,7 +545,7 @@ public class FieldDataManager {
         var source = holder.getSource(field.getDefinition());
         if (!writeAll && !field.isChanged(source)) return;
         buf.writeVarInt(index);
-        field.writeToBuffer(side, source, buf, writeAll);
+        field.writeToBuffer(side, source, buf, writeAll || !field.getDefinition().autoDetect(side));
         field.clearChanged(source);
     }
 

@@ -555,6 +555,7 @@ public final class DataSyncSelfTests {
         ListSyncTests.runAll();
         testNetworkRoundTrip();
         testObserverSnapshot();
+        testObserverReversion();
         testMutableArrays();
         testSharedFieldIndices();
         testSparseSync();
@@ -883,6 +884,26 @@ public final class DataSyncSelfTests {
                 expect("array.stable", !manager.updateFieldDirtyFlags(LogicalSide.SERVER, true));
             }
         }
+    }
+
+    private void testObserverReversion() {
+        var server = new SyncHolder();
+        var joining = new SyncHolder();
+        var manager = server.manager;
+        var side = LogicalSide.SERVER;
+        ByteBufUtil.writeToBytes(FriendlyByteBuf::new, buf -> manager.writeToNetworkBuffer(side, buf, true, true));
+
+        // No tracking players: detection is skipped until a new observer receives the snapshot.
+        server.counter = 1;
+        byte[] snapshot = ByteBufUtil.writeToBytes(FriendlyByteBuf::new, buf -> manager.writeNetworkSnapshot(side, buf));
+        readSyncBytes(joining.manager, LogicalSide.CLIENT, snapshot);
+        expect("snapshot.temporary", 1, joining.counter);
+
+        server.counter = 0;
+        expect("snapshot.correctiveDelta", true, manager.updateFieldDirtyFlags(side, true));
+        readSyncBytes(joining.manager, LogicalSide.CLIENT, syncBytes(manager, side, false));
+        expect("snapshot.reverted", 0, joining.counter);
+        expect("snapshot.stable", false, manager.updateFieldDirtyFlags(side, true));
     }
 
     private void testObserverSnapshot() {

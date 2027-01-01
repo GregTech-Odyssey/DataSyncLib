@@ -202,9 +202,15 @@ public class DataSyncNetwork {
     public void syncBlockEntityToClient(@NotNull BlockEntity be, boolean all, boolean autoDetectOnly) {
         if (be instanceof IFieldDataHolder holder
                 && be.getLevel() instanceof ServerLevel level
-                && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
-            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
+                && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)) {
+            boolean tracked = all || TrackedChunkIndex.isTracked(level, be.getBlockPos());
+            if (!tracked && autoDetectOnly) {
+                return;
+            }
+            if (!holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly) && !all) return;
+            if (!tracked) return;
+            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all, true));
+            if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
             AsyncExecutor.submitSend(level.getServer(), () ->
                     CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with(() -> level.getChunkAt(be.getBlockPos())), packet));
@@ -227,8 +233,9 @@ public class DataSyncNetwork {
         if (level == null || !level.isClientSide()) return;
         if (be instanceof IFieldDataHolder holder
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.CLIENT)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
+                && (holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly) || all)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
+            if (data.length == 0) return;
             var packet = new BlockEntitySyncPacket(be.getBlockPos(), data);
             AsyncExecutor.submitSend(Minecraft.getInstance(), () -> CHANNEL.sendToServer(packet));
         }
@@ -250,8 +257,9 @@ public class DataSyncNetwork {
         if (entity instanceof IFieldDataHolder holder
                 && entity.level() instanceof ServerLevel level
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.SERVER)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly)) {
-            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all));
+                && (holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.SERVER, autoDetectOnly) || all)) {
+            byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.SERVER, buf, all, true));
+            if (data.length == 0) return;
             var packet = new EntitySyncPacket(entity.getId(), data);
             AsyncExecutor.submitSend(level.getServer(), () ->
                     CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), packet));
@@ -273,8 +281,9 @@ public class DataSyncNetwork {
         if (!entity.level().isClientSide()) return;
         if (entity instanceof IFieldDataHolder holder
                 && holder.getFieldDataManager().hasSyncFields(LogicalSide.CLIENT)
-                && holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly)) {
+                && (holder.getFieldDataManager().updateFieldDirtyFlags(LogicalSide.CLIENT, autoDetectOnly) || all)) {
             byte[] data = ByteBufUtil.writeToBytes(ByteBufUtil.FRIENDLY_BYTE_BUF_WRAPPER, buf -> holder.getFieldDataManager().writeToNetworkBuffer(LogicalSide.CLIENT, buf, all));
+            if (data.length == 0) return;
             var packet = new EntitySyncPacket(entity.getId(), data);
             AsyncExecutor.submitSend(Minecraft.getInstance(), () -> CHANNEL.sendToServer(packet));
         }
