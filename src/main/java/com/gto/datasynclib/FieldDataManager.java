@@ -449,7 +449,7 @@ public class FieldDataManager {
     }
 
     // Nested holder codecs call writeToNetworkBuffer on their own managers. Keep the
-    // snapshot scope across those calls without touching any manager's broadcast state.
+    // snapshot scope across those calls without consuming any pending broadcast.
     private static final ThreadLocal<Set<FieldDataManager>> SNAPSHOT = new ThreadLocal<>();
 
     private static Set<FieldDataManager> snapshotStack() {
@@ -467,6 +467,9 @@ public class FieldDataManager {
         if (!active.add(this)) return;
         try {
             var fields = side.isBoth() ? allFields : side.isServer() ? syncToClientFields : syncToServerFields;
+            // A joining observer can see an edit that reverts before the next tracked tick.
+            // Detect it once for the whole tree, without acknowledging any pending broadcast.
+            if (side == LogicalSide.SERVER && active.size() == 1) updateFieldDirtyFlags(side, true);
             holder.writeCustomSyncData(buf, true);
             for (int i = 0; i < fields.length; i++) {
                 var field = fields[i];
